@@ -1,6 +1,6 @@
 # Presentation Timing
 
-Per-phase timing **configuration data** for a presentation — durations, an agenda-display contract, an in-phase cue schedule, timer hints, a per-phase `load` directive, and reusable named sets / phase presets — sufficient to drive a per-part countdown timer later. Types live in [`core/src/data/meeting.ts`](../../meeting.ts). Field-naming/type-hierarchy conventions (prefixes, Base/Resolved/Calculated patterns) are covered generically in [the parent spec README](../README.md); this doc only covers what's specific to presentation timing.
+Per-phase timing **configuration data** for a presentation — durations, an agenda-display contract, an in-phase cue schedule, timer hints, a per-phase `load` directive, and a phase library of reusable cue sets, hint sets and presets — sufficient to drive a per-part countdown timer later. Types live in [`core/src/data/meeting.ts`](../../meeting.ts). Field-naming/type-hierarchy conventions (prefixes, Base/Resolved/Calculated patterns) are covered generically in [the parent spec README](../README.md); this doc only covers what's specific to presentation timing.
 
 **Scope line:** this spec defines **data** — durations, value semantics, cue/hint shapes. Timer **runtime behavior/UX** (rendering, chimes, countdown display, live overrides, the actual squeeze/merge algorithms) is out of scope. So is agenda UI implementation, per-phase performer attribution, and speaker-timer implementation.
 
@@ -18,14 +18,18 @@ A presentation block (`PresentationBase.prStart`/`prEnd`) subdivides into up to 
 
 Order is fixed (`intro → talk → qa`) and structural — the container is a keyed object, not an array, because the domain is a fixed 3-phase set. Any phase may be absent. A downstream system may extend for variable/complex ordering; not modeled here.
 
+**A phase is a part of the session's agenda**, and marks where the session is, whether or not a timer runs. `load` and `timerHints` are guidance for a timer ([mtng-dotnet-mono#1403](https://github.com/mtngtools/mtng-dotnet-mono/issues/1403#issuecomment-7439236555)).
+
 ## Raw vs. calculated: the two-field split
 
 `PresentationBase` carries **two** separate optional fields — raw stays raw, calculated is a separate cache, never a union of one field that could be either shape:
 
 ```ts
 prPhases?: PresentationPhases;               // raw/authored
-prPhasesCalculated?: PresentationCalculatedTiming; // cached complex-resolver output; absent until computed
+prPhasesCalculated?: AgendaTiming;           // cached complex-resolver output, maybe reduced; absent until computed
 ```
+
+`prPhasesCalculated` is an [`AgendaTiming`](#agenda-timing--agendaphase-and-agendatiming): every `PresentationCalculatedTiming` is one, and so is the output of [preset reduction](#preset-reduction).
 
 This follows the **Calculated Types Pattern** ([parent spec README](../README.md) §7) — distinct from the simpler **Resolved Types Pattern** (§3) used for `ResolvedPresentation` elsewhere in `meeting.ts` (slug-falls-back-to-id style default-filling). The phase-timing resolver is a multi-step algorithm, not a default-fill, so it gets its own field and its own `*Calculated*` naming rather than overloading `Resolved*`.
 
@@ -37,10 +41,10 @@ The three phase tiers (raw / calculated / resolved) share a **concrete-only base
 
 ```ts
 export type PhaseLoad = 'auto' | 'auto-paused' | 'clear' | 'ignore' | 'next';   // see “The load directive” below
-export type PresentationPhaseBase = {   // concrete-only, ref-free — reused verbatim as a preset body
+export type PresentationPhaseBase = {   // ref-free; a preset body extends it (§The phase library)
   label?: string;                        // overrides the default agenda label (Introduction / Talk / Questions)
   load?: PhaseLoad;                      // timer load directive; absent ⇒ effective 'ignore' (data-only)
-  cues?: PresentationPhaseCue[];
+  phaseCues?: PresentationPhaseCue[];
   timerHints?: PresentationPhaseTimerHint[];
 }
 export type HasTimerCueHintRefs = { cuesRef?: string; timerHintsRef?: string };   // the named-ref pair — NOT in the base
@@ -50,7 +54,7 @@ export type PresentationPhase = PresentationPhaseBase & HasTimerCueHintRefs & { 
 export type PresentationPhases = { intro?: PresentationPhase; talk?: PresentationPhase; qa?: PresentationPhase };
 ```
 
-**Why the base is ref-free.** `cuesRef`/`timerHintsRef` live in a *separate* `HasTimerCueHintRefs` mixin, never in the base, for two reasons: (1) **preset** bodies (below) reuse the base as a *terminal, concrete* value and must carry no refs; (2) it lets the base be shared into `PresentationCalculatedPhase` — which forwards cue/hint sources *unresolved* — while `ResolvedPresentationPhase` includes the base **without** the refs (which have been resolved away). A phase's cue source and hint source are each an inline array **or** a `*Ref`; if both are set the inline array wins (+`resolverNotes`). How the two are selected is the precedence ladder below.
+**Why the base is ref-free.** `cuesRef`/`timerHintsRef` live in a *separate* `HasTimerCueHintRefs` mixin, never in the base, so the base can be shared into `PresentationCalculatedPhase` — which forwards cue/hint sources *unresolved* — while `ResolvedPresentationPhase` includes the base **without** the refs (which have been resolved away). A preset body takes both, so it may carry refs. A phase's cue source and hint source are each an inline array **or** a `*Ref`; if both are set on one step, the inline array wins, with no note. How the two are selected is [preset reduction](#preset-reduction)'s ladder.
 
 ### `minutes` value semantics
 
@@ -85,7 +89,7 @@ export type PhaseCalculatedTiming = {   // the computed duration fields, factore
 }
 // = base + refs + computed timing. Durations are resolved here, but cue/hint SOURCES ride along UNRESOLVED —
 // the phase's own inline arrays (via the base) and its `*Ref`s (via the mixin) are carried forward verbatim for
-// the Resolved tier to select + deref. Presets NEVER reach this tier (they carry no `minutes`).
+// the Resolved tier to select + deref. Presets never change a duration (they carry no `minutes`).
 export type PresentationCalculatedPhase = PresentationPhaseBase & HasTimerCueHintRefs & PhaseCalculatedTiming;
 export type PresentationCalculatedPhases = { intro?: PresentationCalculatedPhase; talk?: PresentationCalculatedPhase; qa?: PresentationCalculatedPhase };
 export type PhaseFit = { fit: 'exact' } | { fit: 'slack'; slackMin: number } | { fit: 'overflow'; overMin: number };
@@ -104,6 +108,26 @@ Resolver pipeline, `resolve(block, rawPhases) → PresentationCalculatedTiming`:
 5. Place cumulative from `prStart` in `intro → talk → qa` order; per-phase `start`/`end`; `no-time`/zero-length → `start === end`.
 6. Fit: `exact` / `slack` (`B − total`, trailing idle) / `overflow` (`total − B`). Slack and overflow are computed and warned at input — never clamped or thrown. What a timer does with them is out of scope here.
 
+### Agenda timing — `AgendaPhase` and `AgendaTiming`
+
+The calculator's output stays strict: consumers of calculation depend on `fit` and `resolverNotes`. **`AgendaTiming`** is the slimmer shape room data needs, and the one [preset reduction](#preset-reduction) takes and gives back ([mtng-dotnet-mono#1405](https://github.com/mtngtools/mtng-dotnet-mono/issues/1405#issuecomment-7438842704)):
+
+```ts
+export type AgendaPhase = PresentationPhaseBase & HasTimerCueHintRefs & {
+  source: PhaseCalculatedTiming['source'];   // required: it is what says a phase exists with no time
+  minutes?: number;      // required, except on 'no-time' and 'normalized-no-time', where absent reads as 0
+  start?: UnixTimestampMs;
+  end?: UnixTimestampMs; // end carries start
+}
+export type AgendaTiming = {
+  phases: { intro?: AgendaPhase; talk?: AgendaPhase; qa?: AgendaPhase };
+  fit?: PhaseFit;
+  resolverNotes?: string[];
+}
+```
+
+Every `PresentationCalculatedTiming` is an `AgendaTiming`.
+
 ## The `load` directive
 
 `load?: PhaseLoad` (on every phase, via the base) is authored intent for **what a timer should do when this phase becomes current**. It is **data only** here — the five values are named below, but their runtime *precedence* and per-value *behavior* are owned downstream by the Timer manager (mtng-dotnet-mono `Compose/MtngTools.Compose.TimerManager`), exactly as cue-firing and floor/cap resolution are.
@@ -116,18 +140,18 @@ Resolver pipeline, `resolve(block, rawPhases) → PresentationCalculatedTiming`:
 | `ignore` *(effective default when absent)* | do nothing |
 | `next` | set-and-hold the *next* phase as a preview |
 
-Absent ⇒ effective `ignore`. The full runtime precedence — `explicit > preset > host phaseLoading > ignore`, plus the `timerAutomation` master kill-switch — lives downstream and is deliberately **out of this data-only spec**; only the value set and the `ignore` default are fixed here. (`load` still participates in the data-side ladder below, at the `explicit`/`preset` rungs.)
+Absent ⇒ effective `ignore`. The full runtime precedence — `explicit > preset > host phaseLoading > ignore`, plus the `timerAutomation` master kill-switch — lives downstream and is deliberately **out of this data-only spec**; only the value set and the `ignore` default are fixed here. (`load` still takes part in [preset reduction](#preset-reduction)'s ladder, at its explicit and preset steps.)
 
 ## Agenda-display requirements
 
 The data model exposes **both** concrete duration (`prPhases`) and resolved time-range (`prPhasesCalculated`) — which one(s) an agenda renders (duration-only, range-only, or both) is a **UI configuration concern**, not decided here.
 
 - **Absent-phase rendering** (omit the row vs. show "none") is likewise UI-only — the data already answers "does this phase exist?" unambiguously via the `minutes` encoding above; no separate signal is needed.
-- **No synthesized child entity needed.** Every phase-list-rendering need — label, duration/range, existence, order — comes entirely from the parent presentation's own fields (`prPhases`, `prPhasesCalculated`) plus, for cues/timer hints, the session (`ssPhaseDefaults`, below). An agenda never needs to fabricate a `PresentationBase`-shaped child per phase.
+- **No synthesized child entity needed.** Every phase-list-rendering need — label, duration/range, existence, order — comes entirely from the parent presentation's own fields (`prPhases`, `prPhasesCalculated`) plus, for cues/timer hints, the [phase library](#the-phase-library) levels. An agenda never needs to fabricate a `PresentationBase`-shaped child per phase.
 
 ## Minutes or percent — the shared `TimingQuantity` encoding
 
-Both cue thresholds and timer-hint values may be authored in **absolute minutes** or as a **percentage**, so a named set (below) can travel across presentations of different lengths. The unit is an explicit `'minutes' | 'percent'` discriminator — never inferred from sign or magnitude — and is **optional, defaulting to `'minutes'`** when absent (matching the sibling `whenUnits`/`atUnits`, so `'minutes'` never has to be written). It stays portable to C#/.NET (ADR-0005), with no new magic-number sentinels.
+Both cue thresholds and timer-hint values may be authored in **absolute minutes** or as a **percentage**, so a cue or hint set (below) can travel across presentations of different lengths. The unit is an explicit `'minutes' | 'percent'` discriminator — never inferred from sign or magnitude — and is **optional, defaulting to `'minutes'`** when absent (matching the sibling `whenUnits`/`atUnits`, so `'minutes'` never has to be written). It stays portable to C#/.NET (ADR-0005), with no new magic-number sentinels.
 
 ```ts
 export type TimingUnit = 'minutes' | 'percent';
@@ -144,18 +168,18 @@ A **cue** is a signal fired at a threshold within a phase (e.g. a talk warns at 
 
 ```ts
 export type PresentationPhaseCue = {
-  kind: string;              // 'warn' | 'warn2' | 'over' | 'over2' or any custom string — a consumer-facing
-                              //   label only; plays no role in the timing calculation itself
+  label: string;             // 'warn' | 'warn2' | 'over' | 'over2' or any custom string — consumer-facing
+                              //   only; plays no role in the timing calculation itself
   anchor?: 'start' | 'end';  // defaults 'end'
   at: number;                // signed threshold MAGNITUDE. anchor 'end': positive = before end, negative = after end.
                               //   anchor 'start': positive = after start, negative = before start.
   atUnits?: 'minutes' | 'percent'; // absent ⇒ 'minutes'; 'percent' reinterprets |at| (see below)
 }
 // on PresentationPhase:
-cues?: PresentationPhaseCue[];
+phaseCues?: PresentationPhaseCue[];
 ```
 
-An array, not fixed named fields or a map — the domain is variable-count per phase (qa might have one warn and no second; talk might have several), and a "custom" cue is just another array entry with an arbitrary `kind`, not a structurally separate escape hatch. `kind` never affects the calculation, only how a consumer reacts to it (sound, color, etc.) — sign of `at` combined with `anchor` alone determines the firing point.
+An array, not fixed named fields or a map — the domain is variable-count per phase (qa might have one warn and no second; talk might have several), and a "custom" cue is just another array entry with an arbitrary `label`, not a structurally separate escape hatch. `label` never affects the calculation, only how a consumer reacts to it (sound, color, etc.) — sign of `at` combined with `anchor` alone determines the firing point. Every tier spells the array `phaseCues` and the cue's name `label`, as the wire does ([mtng-dotnet-mono#1405](https://github.com/mtngtools/mtng-dotnet-mono/issues/1405#issuecomment-7398614634)).
 
 This does **not** reuse `minutes`' negative-as-auto-mode-sentinel convention — sign here means direction relative to `anchor`, not concrete-vs-auto-computed. No auto-mode need was found for cue thresholds.
 
@@ -238,92 +262,157 @@ At 12 min over and on time: qualifying floors are the base (3) and `whenOverBy:1
 
 See [cue-hint-scenarios.md](cue-hint-scenarios.md) for the `talk` example (`protectQA`) and the reasoning behind rejected alternatives (a `'protected'` kind; the earlier `protectNextFloor`, which only reserved qa's *floor*; a manually-set `cap` on talk).
 
-## Session-level defaults
+## The phase library
 
-Meeting organizers often want the same cue/hint policy across most presentations in a session, with room to override per presentation.
+Authoring a full inline cue or hint array on every phase of every presentation is too heavy for existing presentation-management software. A **phase library** defines reusable cue sets, hint sets and presets once, and a presentation picks one by a single string key: a text field or a dropdown at data entry. Combined with percentages, one set covers presentations of any length.
 
-```ts
-// NARROW by design — a cue/hint policy only. NOT PresentationPhaseBase: no label, no load (see the ladder).
-export type SessionPhaseDefault = {
-  cues?: PresentationPhaseCue[];        // inline default…
-  timerHints?: PresentationPhaseTimerHint[];
-} & HasTimerCueHintRefs;                // …or a named-set reference (cuesRef/timerHintsRef) — inline wins if both
-export type SessionPhaseDefaults = { intro?: SessionPhaseDefault; talk?: SessionPhaseDefault; qa?: SessionPhaseDefault };
-// on SessionBase:
-ssPhaseDefaults?: SessionPhaseDefaults;
-```
-
-**A session default supplies `cues`/`timerHints` only — deliberately not `label`/`load`.** It's a session-wide *cue/hint policy*; a session-wide `label` default is unnecessary (the built-in phase name covers it), and a session-wide `load` default is the room's job (host `phaseLoading`, downstream), not authored as meeting data. So in the ladder below, `label`/`load` have no session-default rung.
-
-A session default's `cues`/`timerHints` is itself an inline-array-or-named-ref source, exactly like a presentation phase's. How it composes with the presentation's own value, a **preset** (below), and the named-set defaults is the **per-(phase, prop) precedence ladder** (below): props merge *across* a phase, but within any one prop a more-specific source replaces a less-specific one *entirely* (even an explicit `[]`) — arrays never merge or concatenate.
-
-## Named, reusable sets
-
-Authoring a full inline `cues`/`timerHints` array on every phase of every presentation is too heavy for existing presentation-management software. **Named sets** let a meeting define a small library of reusable cue/hint arrays once, and every phase pick one by a single string key (a text field / dropdown at data-entry). Combined with percentages (above), one named set can cover presentations of any length.
+Decided on mtng-dotnet-mono map [#1402](https://github.com/mtngtools/mtng-dotnet-mono/issues/1402): [#1403](https://github.com/mtngtools/mtng-dotnet-mono/issues/1403#issuecomment-7439236555), [#1404](https://github.com/mtngtools/mtng-dotnet-mono/issues/1404#issuecomment-7421817383), [#1405](https://github.com/mtngtools/mtng-dotnet-mono/issues/1405#issuecomment-7438842704), [#1409](https://github.com/mtngtools/mtng-dotnet-mono/issues/1409#issuecomment-7440963104).
 
 ```ts
-export type NamedSets<T> = {
-  sets: Record<string, T[]>;   // key → a set (one phase's array)
-  default?: string;            // names a key in `sets`; absent = no default
-};
-export type PhaseNamedSets<T> = { intro?: NamedSets<T>; talk?: NamedSets<T>; qa?: NamedSets<T> };
+export type PhasePreset = PresentationPhaseBase & HasTimerCueHintRefs & { source?: 'no-time' };
+export type AllPhasesPresetPhase = PhasePreset & { phasePresetRef?: string };  // names a phase preset of this phase
+export type AllPhasesPreset = { intro?: AllPhasesPresetPhase; talk?: AllPhasesPresetPhase; qa?: AllPhasesPresetPhase };
 
-// libraries — on Meeting (the primary store) and Session (optional, shadows the meeting):
-mtCueSets?: PhaseNamedSets<PresentationPhaseCue>;   mtHintSets?: PhaseNamedSets<PresentationPhaseTimerHint>;
-ssCueSets?: PhaseNamedSets<PresentationPhaseCue>;   ssHintSets?: PhaseNamedSets<PresentationPhaseTimerHint>;
+export type PhaseLibrary = {
+  phasePresets?: {
+    all?: Record<string, AllPhasesPreset>;
+    intro?: Record<string, PhasePreset>;  talk?: Record<string, PhasePreset>;  qa?: Record<string, PhasePreset>;
+  };
+  cueSets?: Record<string, PresentationPhaseCue[]>;
+  hintSets?: Record<string, PresentationPhaseTimerHint[]>;
+  defaultKeys?: {
+    phasePresets?: { all?: string; intro?: string; talk?: string; qa?: string };
+    cueSets?: { intro?: string; talk?: string; qa?: string };
+    hintSets?: { intro?: string; talk?: string; qa?: string };
+  };
+}
 
-// reference — on PresentationPhase and SessionPhaseDefault:
+// one library each on MeetingBase, SessionBase and RoomBase:
+mtPhaseLibrary?: PhaseLibrary;   ssPhaseLibrary?: PhaseLibrary;   rmPhaseLibrary?: PhaseLibrary;
+
+// on PresentationBase — each names a preset:
+prPhasesPreset?: string;   prIntroPreset?: string;   prTalkPreset?: string;   prQaPreset?: string;
+
+// on a phase or a preset body — each names a set:
 cuesRef?: string;   timerHintsRef?: string;
 ```
 
-- **Six namespaces**, `{intro,talk,qa} × {cue,hint}`, each an independent `NamedSets` with its own keys and its own optional `default`. Keys are scoped per namespace (`"standard"` in talk-hints is unrelated to `"standard"` in qa-hints). Splitting per phase lets each namespace carry a default tuned to its own spread — intro/cue sets are often a single shared default, while talk/qa hint sets need many variants.
-- **The default is a namespace-level string, not a per-set flag** — the library is an unordered keyed map (C# `Dictionary`; ADR-0005), which has no portable tiebreak for two flagged sets, so a single `default` string names the winner unambiguously and keeps each set a bare array.
-- **Two levels.** The **meeting** library (`mt*Sets`) is the expected primary store — most meetings populate it alone. A **session** library (`ss*Sets`) is optional: it adds new keys or shadows meeting keys of the same name. **Ref lookup resolves the session library first, then the meeting library.**
+- **Four preset kinds.** An all-phases preset bundles the three phases, for systems that can set one field. A phase preset covers one phase. Keys are scoped per kind: `prTalkPreset`, and the talk preset an all-phases preset names, are looked up only in `phasePresets.talk`. Cue sets are one flat namespace, and hint sets another.
+- **A preset body carries no `minutes`.** A preset never changes how long a phase is: durations stay schedule-driven. It may carry refs into cue and hint sets, and `source: 'no-time'`, which [adds a phase](#adding-a-phase).
+- **No chains.** The one link from a preset to another is an all-phases preset naming a phase preset for a phase, with `phasePresetRef`. If a shape lets someone write a chain, the extra name is ignored, with a warning.
+- **Default keys.** Any library may name a default preset of each kind, and a default cue set and hint set per phase. A default applies where nothing more specific is set ([gates](#defaults)). Use them sparingly.
+- **To say "not set", leave a key out.** A blank key (empty, or ASCII whitespace only) counts as not set, with no warning. To turn a lower level's default off, point the default key at an empty preset (`{}`) or set (`[]`).
 
-## Phase presets
+A library has the same shape wherever it lives. `ssPhaseLibrary` does the job session-wide defaults did. A host may keep libraries anywhere else as well, in this shape.
 
-Where a named set is *targeted* reuse (one phase's cue **or** hint array), a **preset** is *coarse* reuse — a **"quick copy of everything"**: one named object supplying **all three phases' behavior/display props at once** (`label`/`load`/`cues`/`timerHints`), for speaker-management systems that can set only a single field. A presentation opts in with one string:
+## Preset reduction
 
-```ts
-prPhasesPreset?: string;   // on PresentationBase — names a preset in the libraries below
+**Preset reduction resolves a presentation's preset keys and refs against libraries,** giving phases with no named references: no preset keys, no `cuesRef`, no `timerHintsRef`. It runs wherever it makes sense, and it is one way to resolve presets, not the only one: presets and refs stay valid wherever they are stored or sent, and a consumer that resolves them later still can.
 
-export type PresentationPhasesPreset = { intro?: PresentationPhaseBase; talk?: PresentationPhaseBase; qa?: PresentationPhaseBase };
-export type PhasePresetLibrary = Record<string, PresentationPhasesPreset>;   // flat: preset-name → whole-presentation preset
+- **In:** a `PresetReductionInput` — `prId`, `prPhasesCalculated` (an `AgendaTiming`, required), `prPhasesPreset`, `prIntroPreset`, `prTalkPreset`, `prQaPreset`. Then 0 to N libraries, highest first, each with an optional name, and the [options](#options).
+- **Out:** an `AgendaTiming` with every key and ref resolved away, ready for `prPhasesCalculated`; warnings; and, when asked for, a trace.
+- **It reads only calculated minutes.** Calculation happens before reduction; reduction never calculates.
+- **Every input phase is output.** `minutes`, `source`, `start`, `end`, `fit` and `resolverNotes` pass through as they came.
+- **It never writes into `resolverNotes`.** Its warnings go back to the caller, which may append them.
+- **It is total.** A key that finds nothing degrades with a warning; nothing throws.
 
-// libraries — Meeting (primary) + Session (shadows), beside mt/ssCueSets etc.:
-mtPhasePresets?: PhasePresetLibrary;   ssPhasePresets?: PhasePresetLibrary;
-```
+Two implementations, one in each language, are held to the shared test set `fixtures/preset-reduction/` in mtng-wire-schemas (mtng-dotnet-mono ADR-0012). The TypeScript function's name is the TypeScript build's.
 
-- **Behavior/display only.** A preset body **is** `PresentationPhaseBase` — so **no `minutes`** (durations stay schedule-driven: `prStart`/`prEnd` + `prPhases.minutes`/`fill`) and **no `*Ref`** (bodies are terminal/concrete). A preset never changes how long a phase is.
-- **Flat library — no per-phase namespace, no `default`.** Unlike `NamedSets` (per-phase namespaces, each with a `default`), a preset already spans all three phases, so its library is a flat `name → preset` map, and it has **no `default`**: a preset applies only when a presentation *names* it in `prPhasesPreset`.
-- **Two levels, session shadows meeting.** `prPhasesPreset` resolves in the **session** library then the **meeting** library; a session preset shadows a meeting preset of the same key. A **dangling key** (in neither) resolves as if `prPhasesPreset` were unset (+`resolverNotes`), never throws.
-- **Complements per-phase refs.** `cuesRef`/`timerHintsRef` are targeted, per-(phase, payload) reuse; a preset is the "set everything" affordance. Both feed the ladder below — the preset as its own rung.
+### The ladder
 
-**A preset resolves at the `Resolved` tier only**, alongside `cuesRef`/`timerHintsRef` deref, at the same in-room step (a preset library may live as session-room config). It **never** participates in the duration `Calculated` tier — presets carry no `minutes`. (See §[`ResolvedPresentationTiming`](#resolvedpresentationtiming) and the two-tier note there.)
+For each phase, each of `label`, `load`, cues and hints takes the first step that sets it:
 
-## Composing sources — the per-(phase, prop) precedence ladder
+| # | Step |
+|---|---|
+| 1 | The input phase's own fields (`prPhasesCalculated.phases.<phase>`) |
+| 2 | The named all-phases preset's (`prPhasesPreset`) own fields for this phase |
+| 3 | One phase preset: the presentation's key for this phase (`prIntroPreset`, `prTalkPreset`, `prQaPreset`), otherwise the one the all-phases preset names. Phase presets never stack |
+| 4 | Default presets, level first: the default all-phases preset's fields, then one default phase preset (`defaultKeys.phasePresets.<phase>`, otherwise the one the default all-phases preset names). Gated by `PresetDefaultHandling` |
+| 5 | The phase's default cue and hint keys (`defaultKeys.cueSets.<phase>`, `defaultKeys.hintSets.<phase>`), filling only cues and hints still unset. Gated by `CueHintDefaultHandling` |
+| 6 | Nothing: no cues or hints, the built-in phase name, and `load` left unset |
 
-For each phase, the effective config is assembled **per prop** over `{label, cues, timerHints, load}`. Props are sourced **independently and merge *across* the phase**; within any single prop the winning value is used **whole** (arrays never element-merge or concatenate; an explicit `[]` counts as *present* and overrides). *Example:* a preset supplies `intro`'s `label`/`load`/`cues`/`timerHints`, and an explicit `prPhases.intro = { cues: [...] }` overrides **only** `intro`'s cues — its other three props still come from the preset.
+- **Fields merge across steps.** Within a field, the winning value is used whole: arrays never concatenate, and `[]` counts as set.
+- **Inline beats ref** on the same step, with no note.
+- **A key or ref that finds nothing counts as not set.** The next step answers.
+- **The same-kind skip.** A default preset is skipped wherever a named preset of the same kind applies: the default phase preset where a named phase preset applies, and the default all-phases preset, whole and with its `phasePresetRef`, for any phase where the named all-phases preset has a body (`{}` counts). Presets of different kinds still combine, and default cue and hint keys are unaffected.
+- **A load no step sets stays unset**, so a downstream rung (a room's `phaseLoading`) still applies. A preset's load, named or default, beats that rung.
 
-The rungs — **first present wins, per prop** (the **preset** is the new rung 2):
+### Adding a phase
 
-| # | Rung | `cues` / `timerHints` | `label` | `load` |
-| :- | :- | :- | :- | :- |
-| 1 | explicit | `prPhases.<phase>.{cues\|cuesRef}` (resp. `timerHints`) | `prPhases.<phase>.label` | `prPhases.<phase>.load` |
-| 2 | **preset** | `‹preset›.<phase>.{cues\|timerHints}` | `‹preset›.<phase>.label` | `‹preset›.<phase>.load` |
-| 3 | session default | `ssPhaseDefaults.<phase>.{cues\|cuesRef}` (resp. `timerHints`) | — | — |
-| 4 | library default | `ssCueSets`/`HintSets.<phase>.default` else `mt*` | — | — |
-| 5 | none | phase has no cues/hints | built-in phase name (UI) | effective `ignore` |
+- `source` comes only from the preset steps, 2 to 4. Step 1's `source` is the calculation's.
+- `source: 'no-time'` adds a phase the input lacks. On a phase the input has, it is ignored without a warning.
+- Under `PhaseAddHandling` `SourceOnly` (the default), only `source` adds a phase. Under `SourceOrLoad`, any load from a preset step adds one too, `ignore` and `clear` included.
+- An added phase is `{ source: 'no-time' }` plus the fields the ladder gives it, with no `minutes`, `start` or `end`.
+- Nothing removes a phase.
 
-- **`label`/`load` have no session-default or library-default rung.** `SessionPhaseDefault` is a cue/hint policy only (see §[Session-level defaults](#session-level-defaults)); `label` falls back to the built-in phase name, and `load`'s session-wide defaulting is the room's job (host `phaseLoading`, **downstream**). So those two props resolve `explicit → preset → fallback`.
-- **Inline vs ref at one rung** (rungs 1 & 3, `cues`/`timerHints` only) is a discriminated pair — *either* the inline array *or* the `*Ref`, never both; if both are somehow set, the **inline array wins** + `resolverNotes`.
-- **Ref & preset-key resolution** — any `*Ref`, the rung-4 `default` key, and the `prPhasesPreset` key all resolve in the **session** library then the **meeting** library; the session shadows the meeting for the same key.
-- **Dangling / absent falls through.** A `*Ref` (or a `default`, or the `prPhasesPreset` key) whose key is in neither library — **or** a rung that simply doesn't speak to a prop (e.g. the preset exists but has no `intro.cues`) — contributes nothing for that prop and resolution **falls through to the next rung** (+`resolverNotes` on a genuine dangling ref). It never blanks the prop and never throws (the resolver is total — see §[Reconciliation & the resolver](#reconciliation--the-resolver)).
-- **Percentages stay symbolic here.** This selection *carries/derefs* the chosen array verbatim; any minutes-or-percent values are resolved to concrete minutes **by the timer at runtime** — their denominators (a floor/cap's calculated minutes; a cue's live starting value) mature only at/after phase start — never baked into the resolved data.
+### Defaults
+
+**A phase exists** when it is in the input or a step above added it. Step 4 looks at steps 1 to 3, and step 5 at steps 1 to 4. `PresetDefaultHandling` and `CueHintDefaultHandling` take one of:
+
+| Value | On a phase that exists | Can a default add a phase? |
+|---|---|---|
+| **`Always`** (the default for both) | Fills every unset field | Yes: a default preset's `source`, or its load under `SourceOrLoad` |
+| `IfPhaseExists` | Fills every unset field | No |
+| `IfNothingSet` | Fills only when the steps above set none of `label`, `load`, cues and hints | No |
+| `Never` | Fills nothing | No |
+
+Each value is stricter than the one above it, and the check is per phase. "Set" never counts `minutes`, `source`, `start` or `end`. Cue and hint defaults never add a phase, so on `CueHintDefaultHandling`, `Always` and `IfPhaseExists` give the same output.
+
+### Levels
+
+- **The caller orders the libraries,** highest first. Session above meeting is one order among many.
+- **A key or ref resolves across every level,** highest first.
+- **A higher level's preset replaces a lower level's preset with the same key, whole** (`PresetOverrideHandling` `Replace`). Cue and hint sets always replace.
+- **Each default key comes from the highest level that sets it,** and the key it names resolves across every level. A default key that finds nothing gives way to the next level's default for that key.
+- **Step 4 goes level first:** the default all-phases preset's fields and the default phase preset are ordered by the level that named them, higher first, and the higher level's choice of phase preset wins. A higher level whose choice finds nothing has made none, so the lower level's choice applies.
+- **Steps never change order.** A higher level's default cue or hint key doesn't beat the cues or hints of a lower level's default preset.
+
+### Keys
+
+- `KeyCaseHandling` (`Exact` or `IgnoreCase`) and `KeySpaceHandling` (`Exact` or `Trim`), both `Exact` by default, apply to preset keys, set refs and default keys alike.
+- Both are ASCII only: `IgnoreCase` folds A–Z, and whitespace is U+0009–U+000D and U+0020. `Trim` applies to a level's keys as well as to the key looked up.
+- The lookup goes level by level, highest first. At each level an exact match comes first, then a match by case or after trimming. Several such matches on one level: the first in ordinal (UTF-16 code unit) order wins, with a warning.
+
+### Warnings
+
+A warning has a kind, the phase the key is written for (absent for `prPhasesPreset` and `defaultKeys.phasePresets.all`), the key, and a text that may quote keys but never a field's value.
+
+| Kind | When |
+|---|---|
+| `KeyNotFound` | One of the four `pr*` keys, or a default key, finds nothing |
+| `RefNotFound` | A `…Ref` in a body finds nothing, `phasePresetRef` included |
+| `AmbiguousKeyMatch` | Several matches on one level under `IgnoreCase` or `Trim` |
+| `ChainIgnored` | A preset names another outside the one allowed link |
+
+A key or ref warns only when the ladder needs its answer, once per (kind, phase, key). These never warn: a ref beside an inline array, a ref below the step that won, a default stopped by its gate or by the same-kind skip, a ref in a preset for a phase never output.
+
+### The trace
+
+Written only when a call asks for it, and handed back as data. It records, for each phase and field, the step, level and key it came from; each default key's level; keys a higher level hid; blank keys skipped; each gate's evidence and result; whether each phase came from the input or was added, and by what; a `source` ignored; and an add blocked. A level is named by position (1 = highest) plus its optional name, and the presentation's own input is named `presentation-data`. **It never quotes a field's value.**
+
+### Options
+
+| Option | Values, default first |
+|---|---|
+| `PresetDefaultHandling` | `Always`, `IfPhaseExists`, `IfNothingSet`, `Never` |
+| `CueHintDefaultHandling` | The same |
+| `PhaseAddHandling` | `SourceOnly`, `SourceOrLoad` |
+| `PresetOverrideHandling` | `Replace` |
+| `KeyCaseHandling` | `Exact`, `IgnoreCase` |
+| `KeySpaceHandling` | `Exact`, `Trim` |
+
+### Worked cases, under the defaults
+
+The session level sets `defaultKeys.phasePresets.intro = "intro-next"` (`{ source: 'no-time', load: 'next' }`) and `defaultKeys.cueSets.talk = "talk-standard"`.
+
+| Presentation | Input | Output |
+|---|---|---|
+| A | Talk only, 30 minutes | Intro added by step 4 (`no-time`, `next`). Talk keeps 30 minutes and gets `talk-standard`'s cues from step 5 |
+| B | Intro `{ source: 'no-time', label: 'Welcome' }`, talk, and `prQaPreset: "qa-remaining"` (`{ source: 'no-time', load: 'auto', timerHintsRef: 'remaining' }`) | Intro: "Welcome" from step 1, `load: next` from step 4. Talk as in A. QA added by step 3, with `load: auto` and the `remaining` set's array inline |
 
 ## `ResolvedPresentationTiming`
 
-The **simple-fallback tier** — distinct from the complex duration resolver above, this is an ordinary instance of the Resolved Types Pattern (§3): it runs the **per-(phase, prop) ladder** (above) to fill each phase's effective `label`/`load`/`cues`/`timerHints`, paired with the phase's computed timing. It carries **no `*Ref`** — refs (and any `prPhasesPreset`) are resolved away here.
+The **simple-fallback tier** — distinct from the complex duration resolver above, this is an ordinary instance of the Resolved Types Pattern (§3): it runs [preset reduction](#preset-reduction)'s ladder to fill each phase's effective `label`/`load`/`phaseCues`/`timerHints`, paired with the phase's computed timing. It carries **no `*Ref`** — refs (and any `prPhasesPreset`) are resolved away here.
 
 ```ts
 export type ResolvedPresentationPhase = PresentationPhaseBase & PhaseCalculatedTiming; // base props hold effective (deref'd) values; NO *Ref
@@ -331,13 +420,11 @@ export type ResolvedPresentationPhases = { intro?: ResolvedPresentationPhase; ta
 export type ResolvedPresentationTiming = { phases: ResolvedPresentationPhases; fit: PhaseFit; resolverNotes: string[] };
 ```
 
-This tier **selects and derefs** sources; it does not evaluate percentages or compute the effective allocation. The chosen `cues`/`timerHints` are carried verbatim, with any `TimingQuantity`/`atUnits` still symbolic for the timer to resolve at runtime; `label`/`load` hold the ladder's effective values. `fit` and `resolverNotes` pass straight through from the `PresentationCalculatedTiming` this tier wraps; the ladder adds only its own dangling-ref / literal-wins diagnostics.
-
-Callers supply the presentation's `prPhasesCalculated`, its `prPhasesPreset` + the `mt/ssPhasePresets` libraries, the session's `ssPhaseDefaults`/`ss*Sets`, and the meeting's `mt*Sets`; the merge/lookup function itself is left to the caller — out of this spec's scope, same as the rest of timer runtime behavior.
+This tier **selects and derefs** sources; it does not evaluate percentages or compute the effective allocation. The chosen `phaseCues`/`timerHints` are carried verbatim, with any `TimingQuantity`/`atUnits` still symbolic for the timer to resolve at runtime; `label`/`load` hold the ladder's effective values. `fit` and `resolverNotes` pass straight through from the `PresentationCalculatedTiming` this tier wraps; the ladder's warnings go back to the caller, never into `resolverNotes`.
 
 ### Calculated vs Resolved — why two tiers
 
-The split is deliberate. **Duration calc** depends only on the presentation's own data (`prPhases` + the block), so it is upstream-computable and cached in `prPhasesCalculated`. **Cue/hint ref *and* preset deref**, by contrast, needs the named-set / preset **library** — which is deliberately allowed to live as **session-room config**, making it an *in-room* step. Collapsing the two tiers would force the whole array/preset library to travel with upstream presentation data and defeat the single-string affordance (`cuesRef`/`timerHintsRef`/`prPhasesPreset`) the model is built around. Hence `Calculated` = durations (plus the phase's own cue/hint sources carried forward, unresolved); `Resolved` = ladder + deref, in-room. **Presets and refs touch only the `Resolved` tier — never durations.**
+The split is deliberate. **Duration calc** depends only on the presentation's own data (`prPhases` + the block), so it is upstream-computable and cached in `prPhasesCalculated`. **Cue/hint ref *and* preset deref**, by contrast, needs the **phase libraries**, which may live anywhere, session-room configuration included, so it runs wherever they are at hand ([preset reduction](#preset-reduction)). Collapsing the two tiers would force every library to travel with presentation data and defeat the single-string affordance (`cuesRef`/`timerHintsRef`/the preset keys) the model is built around. Hence `Calculated` = durations (plus the phase's own cue/hint sources carried forward, unresolved); `Resolved` = ladder + deref. **Presets and refs never touch durations.**
 
 ## What this spec doesn't cover
 
