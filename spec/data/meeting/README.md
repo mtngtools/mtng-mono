@@ -2,7 +2,7 @@
 
 The `Meeting` entity type is defined in [`core/src/data/meeting.ts`](../../../packages/core/src/data/meeting.ts) and its field-naming/type-hierarchy conventions (prefixes, Base/Resolved patterns, key safety) are covered generically in [`core/src/data/spec/README.md`](../../../packages/core/src/data/spec/README.md). See also [GLOSSARY.md](../../../GLOSSARY.md#meeting-model-core--datameeting) for the domain definition. This doc only covers what isn't already obvious from those sources.
 
-See [`core/src/data/spec/presentation-timing/`](../../../packages/core/src/data/spec/presentation-timing/README.md) for the presentation-phase timing model (`prPhases`, cues, timer hints, session-level defaults) — lives package-local since it doesn't (yet) span beyond `core`.
+See [`core/src/data/spec/presentation-timing/`](../../../packages/core/src/data/spec/presentation-timing/README.md) for the presentation-phase timing model (`prPhases`, cues, timer hints, phase libraries, preset reduction) — lives package-local since it doesn't (yet) span beyond `core`.
 
 ## Open questions / gaps
 
