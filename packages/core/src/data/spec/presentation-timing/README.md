@@ -31,9 +31,9 @@ prPhasesCalculated?: AgendaTiming;           // cached complex-resolver output, 
 
 `prPhasesCalculated` is an [`AgendaTiming`](#agenda-timing--agendaphase-and-agendatiming): every `PresentationCalculatedTiming` is one, and so is the output of [preset reduction](#preset-reduction).
 
-This follows the **Calculated Types Pattern** ([parent spec README](../README.md) §7) — distinct from the simpler **Resolved Types Pattern** (§3) used for `ResolvedPresentation` elsewhere in `meeting.ts` (slug-falls-back-to-id style default-filling). The phase-timing resolver is a multi-step algorithm, not a default-fill, so it gets its own field and its own `*Calculated*` naming rather than overloading `Resolved*`.
+This follows the **Calculated Types Pattern** ([parent spec README](../README.md) §7) — distinct from the simpler **Resolved Types Pattern** (§3) used for `ResolvedPresentation` elsewhere in `meeting.ts` (slug-falls-back-to-id style default-filling). The phase-timing resolver is a multi-step algorithm, not a default-fill, so it gets its own field and its own `*Calculated*` naming rather than overloading `Resolved*`. The field holds an `AgendaTiming`, the wider type §7 allows: the calculator's `PresentationCalculatedTiming` fits it, and so does a reduced result.
 
-`prPhasesCalculated` is a **derived cache of `prPhases`**: whoever writes `prPhases` is responsible for regenerating it, and a consumer that needs a guarantee of freshness should recompute from `prPhases` rather than trust a possibly-stale cache. When/where that regeneration happens (author-time, ingest, on read) is a pipeline concern, out of this spec's scope.
+`prPhasesCalculated` is a **derived cache of `prPhases`**: whoever writes `prPhases` is responsible for regenerating it, and a consumer that needs a guarantee of freshness should recompute from `prPhases` rather than trust a possibly-stale cache. A reduced one also depends on the libraries it was reduced against; whoever changes them regenerates it too. When/where that regeneration happens (author-time, ingest, on read) is a pipeline concern, out of this spec's scope.
 
 ### `PresentationPhaseBase`, the ref mixin, and `PresentationPhase` (raw)
 
@@ -54,7 +54,7 @@ export type PresentationPhase = PresentationPhaseBase & HasTimerCueHintRefs & { 
 export type PresentationPhases = { intro?: PresentationPhase; talk?: PresentationPhase; qa?: PresentationPhase };
 ```
 
-**Why the base is ref-free.** `cuesRef`/`timerHintsRef` live in a *separate* `HasTimerCueHintRefs` mixin, never in the base, so the base can be shared into `PresentationCalculatedPhase` — which forwards cue/hint sources *unresolved* — while `ResolvedPresentationPhase` includes the base **without** the refs (which have been resolved away). A preset body takes both, so it may carry refs. A phase's cue source and hint source are each an inline array **or** a `*Ref`; if both are set on one step, the inline array wins, with no note. How the two are selected is [preset reduction](#preset-reduction)'s ladder.
+**Why the base is ref-free.** `cuesRef`/`timerHintsRef` live in a *separate* `HasTimerCueHintRefs` mixin, never in the base, so the refs stay apart from the values they resolve to: `PresentationCalculatedPhase` forwards both *unresolved*, and [preset reduction](#preset-reduction) resolves the refs away, leaving only the base's props. A preset body takes both, so it may carry refs. A phase's cue source and hint source are each an inline array **or** a `*Ref`; if both are set on one step, the inline array wins, with no note. How the two are selected is [preset reduction](#preset-reduction)'s ladder.
 
 ### `minutes` value semantics
 
@@ -146,8 +146,8 @@ Absent ⇒ effective `ignore`. The full runtime precedence — `explicit > prese
 
 The data model exposes **both** concrete duration (`prPhases`) and resolved time-range (`prPhasesCalculated`) — which one(s) an agenda renders (duration-only, range-only, or both) is a **UI configuration concern**, not decided here.
 
-- **Absent-phase rendering** (omit the row vs. show "none") is likewise UI-only — the data already answers "does this phase exist?" unambiguously via the `minutes` encoding above; no separate signal is needed.
-- **No synthesized child entity needed.** Every phase-list-rendering need — label, duration/range, existence, order — comes entirely from the parent presentation's own fields (`prPhases`, `prPhasesCalculated`) plus, for cues/timer hints, the [phase library](#the-phase-library) levels. An agenda never needs to fabricate a `PresentationBase`-shaped child per phase.
+- **Absent-phase rendering** (omit the row vs. show "none") is likewise UI-only — the data already answers "does this phase exist?": in `prPhases`, by the `minutes` encoding above; in `prPhasesCalculated`, by its `phases` keys, where a reduction may have added a no-time phase. No separate signal is needed.
+- **No synthesized child entity needed.** Every phase-list-rendering need — label, duration/range, existence, order — comes from the parent presentation's own fields (`prPhases`, `prPhasesCalculated`) plus the [phase library](#the-phase-library) levels, which can supply a phase's existence, label, cues and hints until `prPhasesCalculated` is reduced. An agenda never needs to fabricate a `PresentationBase`-shaped child per phase.
 
 ## Minutes or percent — the shared `TimingQuantity` encoding
 
@@ -410,17 +410,11 @@ The session level sets `defaultKeys.phasePresets.intro = "intro-next"` (`{ sourc
 | A | Talk only, 30 minutes | Intro added by step 4 (`no-time`, `next`). Talk keeps 30 minutes and gets `talk-standard`'s cues from step 5 |
 | B | Intro `{ source: 'no-time', label: 'Welcome' }`, talk, and `prQaPreset: "qa-remaining"` (`{ source: 'no-time', load: 'auto', timerHintsRef: 'remaining' }`) | Intro: "Welcome" from step 1, `load: next` from step 4. Talk as in A. QA added by step 3, with `load: auto` and the `remaining` set's array inline |
 
-## `ResolvedPresentationTiming`
+## The Resolved tier
 
-The **simple-fallback tier** — distinct from the complex duration resolver above, this is an ordinary instance of the Resolved Types Pattern (§3): it runs [preset reduction](#preset-reduction)'s ladder to fill each phase's effective `label`/`load`/`phaseCues`/`timerHints`, paired with the phase's computed timing. It carries **no `*Ref`** — refs (and any `prPhasesPreset`) are resolved away here.
+The **simple-fallback tier** — distinct from the complex duration resolver above: [preset reduction](#preset-reduction)'s output. It is an `AgendaTiming` with every key and ref resolved away, each phase's `label`/`load`/`phaseCues`/`timerHints` holding the ladder's effective values beside the calculated timing that passed through. **There is no separate shape for it.** A phase a reduction added has no `minutes`, `start` or `end`, and `fit` may be absent, so a stricter type couldn't hold the result; the shared test set proves no refs remain.
 
-```ts
-export type ResolvedPresentationPhase = PresentationPhaseBase & PhaseCalculatedTiming; // base props hold effective (deref'd) values; NO *Ref
-export type ResolvedPresentationPhases = { intro?: ResolvedPresentationPhase; talk?: ResolvedPresentationPhase; qa?: ResolvedPresentationPhase };
-export type ResolvedPresentationTiming = { phases: ResolvedPresentationPhases; fit: PhaseFit; resolverNotes: string[] };
-```
-
-This tier **selects and derefs** sources; it does not evaluate percentages or compute the effective allocation. The chosen `phaseCues`/`timerHints` are carried verbatim, with any `TimingQuantity`/`atUnits` still symbolic for the timer to resolve at runtime; `label`/`load` hold the ladder's effective values. `fit` and `resolverNotes` pass straight through from the `PresentationCalculatedTiming` this tier wraps; the ladder's warnings go back to the caller, never into `resolverNotes`.
+This tier **selects and derefs** sources; it does not evaluate percentages or compute the effective allocation. The chosen `phaseCues`/`timerHints` are carried verbatim, with any `TimingQuantity`/`atUnits` still symbolic for the timer to resolve at runtime. `fit` and `resolverNotes` pass straight through; the ladder's warnings go back to the caller, never into `resolverNotes`.
 
 ### Calculated vs Resolved — why two tiers
 
@@ -428,7 +422,7 @@ The split is deliberate. **Duration calc** depends only on the presentation's ow
 
 ## What this spec doesn't cover
 
-- **Timer runtime behavior/UX** — how cues render (chimes, colors, sounds), the countdown display, live overrun-handling, runtime per-phase overrides, and the actual squeeze/merge algorithms that interpret `timerHints`/`ResolvedPresentationTiming` during a live session.
+- **Timer runtime behavior/UX** — how cues render (chimes, colors, sounds), the countdown display, live overrun-handling, runtime per-phase overrides, and the actual squeeze/merge algorithms that interpret `timerHints` and the Resolved tier during a live session.
 - **`load` runtime resolution** — the full precedence (`explicit > preset > host `phaseLoading` > ignore`), the `timerAutomation` kill-switch, the per-value behavior (including `auto-paused`'s hold and its `remaining`-basis exception), and the room-level `phaseLoading` config all live **downstream** (mtng-dotnet-mono `Compose/MtngTools.Compose.TimerManager`). This spec fixes only the value set and the `ignore` default.
 - **Per-phase performer attribution** — phases carry timing/label/cue/hint data only; `ssModerators`/`prModerators` already exist at the session/presentation level.
 - **Agenda UI implementation** and **speaker-timer implementation**.

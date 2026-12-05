@@ -2,7 +2,7 @@
 
 Companion to [README.md](README.md), which has the type definitions and full model — this doc doesn't repeat those. It captures the concrete scenarios that drove the `timerHints`/cue design, and *why* rejected alternatives were rejected, so a future agent extending this model doesn't have to re-derive reasoning that's already settled.
 
-> **Encoding note (post-#37):** the examples below use the original `{ minutes: N }` value shape and pre-date the reusability revision (map #45). Timer-hint `floor`/`cap` values are now the minutes-*or*-percent `TimingQuantity` (`{ unit, value }`), `when*` gained a shared `whenUnits`, cues gained `atUnits`, and cue/hint sets can be **named and referenced** — see [README.md](README.md). The *reasoning* captured here (gating, floor/cap, `remaining`, `protectQA`, array-order combination) is unchanged; only the literal encoding evolved. **Since then (#54/#55)** the phase tiers share a concrete `PresentationPhaseBase` (adding a `load` directive), and a whole-presentation **preset** (`prPhasesPreset`) composes through a **per-(phase, prop) ladder** — see the worked scenarios in the final section of this doc.
+> **Encoding note (post-#37):** the examples below use the original `{ minutes: N }` value shape and pre-date the reusability revision (map #45). Timer-hint `floor`/`cap` values are now the minutes-*or*-percent `TimingQuantity` (`{ unit, value }`), `when*` gained a shared `whenUnits`, cues gained `atUnits`, and cue/hint sets can be **named and referenced** — see [README.md](README.md). The *reasoning* captured here (gating, floor/cap, `remaining`, `protectQA`, array-order combination) is unchanged; only the literal encoding evolved. **Since then**, the phase tiers share `PresentationPhaseBase` (adding a `load` directive), every tier spells a cue's name `label`, and presets of four kinds compose through [preset reduction](README.md#preset-reduction)'s ladder (mtng-dotnet-mono map [#1402](https://github.com/mtngtools/mtng-dotnet-mono/issues/1402)) — see the final section of this doc.
 
 ## Why `timerHints` looks the way it does
 
@@ -42,38 +42,36 @@ Three things this scenario forced into the design:
 
 ## Why cues are an array, not fixed named fields
 
-Real need that ruled out `warn1`/`warn2`/`over1`/`over2` fixed fields: *"a talk warns at 3 min remaining, then 0.5 min; Q&A warns at 1 min with no second warning."* Variable count per phase, and no natural cap on how many warnings a phase might want — an array lets a "custom" cue be just another entry with a different `kind`, instead of a structurally separate escape hatch bolted onto four fixed slots.
+Real need that ruled out `warn1`/`warn2`/`over1`/`over2` fixed fields: *"a talk warns at 3 min remaining, then 0.5 min; Q&A warns at 1 min with no second warning."* Variable count per phase, and no natural cap on how many warnings a phase might want — an array lets a "custom" cue be just another entry with a different `label`, instead of a structurally separate escape hatch bolted onto four fixed slots.
 
 ## What `resolverNotes` almost was
 
-Early drafts named this field `warnings`. That invited exactly the confusion it now avoids: `warnings` reads as if it might *be* the cue schedule (`warn`/`warn2` kinds), when it's actually the resolver's own data-quality diagnostics (e.g. "≥2 `fill` detected, normalized") — a completely unrelated concept. Renamed specifically to kill that ambiguity at the name level rather than relying on a comment to disambiguate it.
+Early drafts named this field `warnings`. That invited exactly the confusion it now avoids: `warnings` reads as if it might *be* the cue schedule (`warn`/`warn2` labels), when it's actually the resolver's own data-quality diagnostics (e.g. "≥2 `fill` detected, normalized") — a completely unrelated concept. Renamed specifically to kill that ambiguity at the name level rather than relying on a comment to disambiguate it.
 
-## The per-(phase, prop) ladder & presets (#54/#55)
+## Preset reduction's ladder: why per field
 
-These validate the **per-(phase, prop)** composition (README's §"Composing sources"). The rule to keep in mind: props (`label`/`cues`/`timerHints`/`load`) merge **across** a phase — each sourced independently down `explicit → preset → session-default → library-default → none` — but within one prop the winning value **replaces whole** (arrays never element-merge; `[]` counts as present). Presets/refs resolve at the *Resolved* tier only; durations are untouched.
+These validate [preset reduction](README.md#preset-reduction). The rule to keep in mind: fields (`label`/`load`/`phaseCues`/`timerHints`) merge **across** a phase, each taking the first step that sets it, but within one field the winning value **replaces whole** (arrays never element-merge; `[]` counts as set). Presets carry no minutes, so durations are untouched.
 
-### The scenario that forced per-prop granularity
+### The scenario that forced per-field granularity
 
 Organizer intent, near-verbatim: *"every lightning talk uses our standard label, cues, hints and auto-loads — but THIS one talk I want to hand-tune just the cues."*
 
 ```ts
-// meeting library
-mtPhasePresets: { lightning: { talk: { label: 'Lightning', load: 'auto', cues: [A], timerHints: [H] } } }
+// the meeting's library
+mtPhaseLibrary: { phasePresets: { all: { lightning: { talk: { label: 'Lightning', load: 'auto', phaseCues: [A], timerHints: [H] } } } } }
 // the one presentation
 prPhasesPreset: 'lightning',
-prPhases: { talk: { minutes: 5, cues: [B] } }   // overrides talk's CUES only
+prPhasesCalculated: { phases: { talk: { minutes: 5, source: 'concrete', phaseCues: [B] } } }   // overrides talk's cues only
 ```
 
-Effective `talk` = `{ label:'Lightning' (preset), load:'auto' (preset), cues:[B] (explicit — [A] discarded, never merged), timerHints:[H] (preset), minutes:5 }`. This is *why* the ladder is per-prop, not per-phase whole-field: a per-phase override would have forced the organizer to re-state `label`/`load`/`timerHints` just to change cues. `minutes` rides the raw phase, never the preset (presets carry no durations).
+Effective `talk` = `{ label: 'Lightning' (preset), load: 'auto' (preset), phaseCues: [B] (the phase's own — [A] discarded, never merged), timerHints: [H] (preset), minutes: 5 }`. This is *why* the ladder is per field, not per phase: a per-phase override would have forced the organizer to restate `label`/`load`/`timerHints` just to change cues. `minutes` comes from calculation, never the preset.
 
-### Dangling preset key falls through
+### A dangling preset key falls through
 
-`prPhasesPreset: 'lightnin'` (typo, in neither library) → resolves as if unset (+`resolverNotes`); every prop falls to the next rung (session default, then library default, then none). Never throws, never blanks. Same total-resolver guarantee as a dangling `cuesRef`.
+`prPhasesPreset: 'lightnin'` (a typo, at no level) counts as not set, with a `KeyNotFound` warning returned to the caller. Every field falls to the next step: a phase preset, then the defaults, then nothing. Never throws, never blanks. A dangling `cuesRef` behaves the same, with `RefNotFound`.
 
-### `load` composes like any other prop — but only two rungs feed it here
+### `load` composes like any other field
 
-`load` ladders `explicit → preset → (downstream host phaseLoading) → ignore`. It has **no** session-default or library-default rung (a session-wide load default is the room's job). So: a preset's `talk.load: 'auto'` applies unless the presentation sets its own `prPhases.talk.load` (e.g. `'auto-paused'` to load-but-hold when a third-party driver reports the phase but not whether to run). Absent both ⇒ effective `ignore` (until the downstream room `phaseLoading`/`timerAutomation` layer, which is out of this spec).
+A preset's `talk.load: 'auto'` applies unless the phase sets its own `load` (e.g. `'auto-paused'`, to load but hold when a third-party driver reports the phase but not whether to run). A default preset's load applies the same way, where its gate lets it. A load no step sets stays unset, so the downstream room's `phaseLoading`, then `ignore`, apply — out of this spec.
 
-### Session default supplies cues/hints, never label/load
-
-A `ssPhaseDefaults.qa = { timerHintsRef: 'qa-standard' }` fills `qa`'s hints when neither the explicit phase nor the preset does — but a session default can't carry `label`/`load` (it's a cue/hint policy). Those two props simply skip the session-default rung.
+For defaults — a default preset adding an intro, and a default cue set filling talk's cues — see README's [worked cases](README.md#worked-cases-under-the-defaults).
