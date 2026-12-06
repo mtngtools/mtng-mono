@@ -126,7 +126,7 @@ export type PresentationPhaseTimerHint =
 //   ignore (default) — do nothing                          · next   — set-and-hold the NEXT phase as a preview
 export type PhaseLoad = 'auto' | 'auto-paused' | 'clear' | 'ignore' | 'next';
 
-// The shared phase base: the four "not-a-duration, not-a-ref" props carried VERBATIM through every phase tier.
+// The shared phase base: the "not-a-duration, not-a-ref" props, carried VERBATIM through every phase tier.
 // Ref-free — no `minutes`, no `*Ref` — so the refs stay apart from the values they resolve to. A preset body
 // (PhasePreset) extends it.
 export type PresentationPhaseBase = {
@@ -207,8 +207,7 @@ export type AllPhasesPreset = {
     qa?: AllPhasesPresetPhase,
 }
 
-// Reusable cue sets, hint sets and presets, picked by a single string key. The same shape wherever it lives:
-// MeetingBase.mtPhaseLibrary, SessionBase.ssPhaseLibrary, RoomBase.rmPhaseLibrary, or anywhere a host keeps one.
+// Reusable cue sets, hint sets and presets, picked by a single string key, in the same shape wherever it lives.
 // Preset keys are scoped per kind; cue sets are one flat namespace, and hint sets another. A blank key (empty,
 // or ASCII whitespace only) counts as not set. Keyed maps are unordered (C# Dictionary; ADR-0005).
 export type PhaseLibrary = {
@@ -262,8 +261,7 @@ export type PresentationCalculatedTiming = {
     resolverNotes: string[], // resolver data-quality diagnostics (e.g. "≥2 fill normalized") — NOT the cue schedule
 }
 
-// The slimmer calculated shape room data carries, and the one preset reduction takes and gives back. Preset
-// reduction's output — the Resolved tier — is an AgendaTiming with every key and ref resolved away: a phase it
+// The slimmer calculated shape. Preset reduction's output — the Resolved tier — is an AgendaTiming with every key and ref resolved away: a phase it
 // added has no `minutes`, `start` or `end`, and `fit` may be absent.
 export type AgendaPhase = Simplify<PresentationPhaseBase & HasTimerCueHintRefs & {
     source: PhaseCalculatedTiming['source'], // required: it is what says a phase exists with no time
