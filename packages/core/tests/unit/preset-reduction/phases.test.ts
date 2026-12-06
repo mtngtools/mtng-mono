@@ -133,7 +133,6 @@ describe('preset reduction: phases', () => {
             fit: { fit: 'slack', slackMin: 5 },
             resolverNotes: ['≥2 fill normalized'],
         });
-        expect(reduction.timing.resolverNotes).toBe(notes);
     });
 
     it('a no-time phase without minutes passes through without them', () => {

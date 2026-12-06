@@ -57,8 +57,11 @@ export const phaseOf = (reduction: PresetReduction, phase: PhaseName): AgendaPha
     return found as AgendaPhase;
 };
 
-export const traceOf = (reduction: PresetReduction, kind: PresetTraceKind): PresetTraceEntry[] =>
-    (reduction.trace ?? []).filter((entry) => entry.kind === kind);
+/** The trace's entries of one kind; the reduction must carry a trace, so a check for an absent kind can't pass on none. */
+export const traceOf = (reduction: PresetReduction, kind: PresetTraceKind): PresetTraceEntry[] => {
+    expect(reduction.trace?.length, 'a trace').toBeGreaterThan(0);
+    return (reduction.trace ?? []).filter((entry) => entry.kind === kind);
+};
 
 type WarningTriple = [PresetWarningKind, PhaseName | undefined, string];
 

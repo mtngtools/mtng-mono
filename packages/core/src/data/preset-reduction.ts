@@ -26,11 +26,11 @@ export type PresetReductionInput = {
 }
 
 // TEMPORARY AGENT NAMING APPROVAL, IF THIS IS FOUND IN PR REVIEW FLAG AS PROBLEM
-// PhaseLevel over PresetLevel — a level holds a PhaseLibrary, and the C# reducer's record is PhaseLevel, so a host reading both languages meets one word
+// PhaseLevel, with the members name and library, over PresetLevel, with label and phaseLibrary — a level holds a PhaseLibrary, the C# reducer's record is PhaseLevel(Name, Library), and the shared set writes a level { name, library }, so a host reading both languages and the set meets one set of words
 /**
  * One level: a stored PhaseLibrary at a position in the caller's order, plus the caller's optional
- * name for it. A name only labels the trace: it never changes how anything resolves, and two levels
- * may share one.
+ * name for it. A name only labels the trace and the warnings' text: it never changes how anything
+ * resolves, and two levels may share one.
  */
 export type PhaseLevel = {
     name?: string,
@@ -50,8 +50,10 @@ export type KeySpaceHandling = 'Exact' | 'Trim';
 
 // TEMPORARY AGENT NAMING APPROVAL, IF THIS IS FOUND IN PR REVIEW FLAG AS PROBLEM
 // PresetReducerOptions over PresetReductionOptions — the C# record is PresetReducerOptions, and the options configure the reducer, not one reduction's result
+// TEMPORARY AGENT NAMING APPROVAL, IF THIS IS FOUND IN PR REVIEW FLAG AS PROBLEM
+// The options' members are the spec's option names in camelCase (presetDefaultHandling, cueHintDefaultHandling, phaseAddHandling, presetOverrideHandling, keyCaseHandling, keySpaceHandling), over the spec's PascalCase spellings, as #96's "the options under the README's names" reads literally — camelCase is a TypeScript object's idiom, and it is exactly how the shared set's `options` writes an option (#98), so a case's options pass straight in
 // TEMPORARY AGENT DECISION APPROVAL, IF THIS IS FOUND IN PR REVIEW FLAG AS PROBLEM
-// Each option is a camelCase member valued with its value's spec name as a string, over PascalCase members as the spec's table spells them or exported const objects per option — camelCase is a TypeScript object's idiom, and it is exactly how the shared set's `options` writes an option, so a case's options pass straight in
+// Each option's values are a union of the spec's value names as strings, over an exported const object or enum per option — a string union is TypeScript's idiom for a closed value set and needs no runtime export, and the shared set's options already write those strings
 /**
  * How the ladder applies its choices: the spec's options, each defaulting to its first value. A member
  * left out takes its default, and so does a value outside its set.
@@ -83,7 +85,7 @@ export type PresetWarning = {
 }
 
 // TEMPORARY AGENT NAMING APPROVAL, IF THIS IS FOUND IN PR REVIEW FLAG AS PROBLEM
-// PresetTraceEntry and PresetTraceKind, with the kinds FieldSource, DefaultKeySource, HiddenKey, BlankKeySkipped, DefaultCheck, PhaseOrigin, SourceIgnored and AddBlocked, over PresetReductionTraceEntry and camelCase kinds — the C# reducer's record, enum and members carry these names, and PascalCase kinds read like the warning kinds the spec sets
+// PresetTraceKind, with the kinds FieldSource, DefaultKeySource, HiddenKey, BlankKeySkipped, DefaultCheck, PhaseOrigin, SourceIgnored and AddBlocked, over camelCase kinds such as fieldSource — the C# reducer's enum carries these names, and PascalCase kinds read like the warning kinds the spec sets
 /** What a trace entry records. */
 export type PresetTraceKind =
     | 'FieldSource'      // the step, level and key a phase's field came from, or step 6 when no step set it
@@ -95,6 +97,8 @@ export type PresetTraceKind =
     | 'SourceIgnored'    // a preset's `source` on a phase the input has, ignored
     | 'AddBlocked';      // something that would have added a phase, stopped
 
+// TEMPORARY AGENT NAMING APPROVAL, IF THIS IS FOUND IN PR REVIEW FLAG AS PROBLEM
+// PresetTraceEntry, with the members kind, phase, field, step, levelPosition, levelName, key and detail, over PresetReductionTraceEntry, with level for the position and label for the name — the C# reducer's record and members carry these names, and the spec names a level by its position plus its optional name, which levelPosition and levelName say apart
 /** One line of a reduction's trace. Flat, so a caller logs it as one line; it never quotes a field's value. */
 export type PresetTraceEntry = {
     kind: PresetTraceKind,
@@ -108,7 +112,7 @@ export type PresetTraceEntry = {
 }
 
 // TEMPORARY AGENT NAMING APPROVAL, IF THIS IS FOUND IN PR REVIEW FLAG AS PROBLEM
-// PresetReduction over PresetReductionResult — the C# record is PresetReduction, and `reducePresets` gives back a reduction
+// PresetReduction, with the members timing, warnings and trace, over PresetReductionResult, with agendaTiming for the timing — the C# record is PresetReduction(Timing, Warnings, Trace), `reducePresets` gives back a reduction, and the spec's out is an AgendaTiming, warnings and a trace
 /** What one call hands back. */
 export type PresetReduction = {
     timing: AgendaTiming,          // every key and ref resolved away, ready for prPhasesCalculated
@@ -150,7 +154,7 @@ const LADDER: readonly string[] = ['intro', 'talk', 'qa'];
 /** The name the trace gives the presentation's own input, which has no position. */
 const PRESENTATION_DATA = 'presentation-data';
 
-/** A body a rung answers with: an input phase, an all-phases preset's phase, or a phase preset. */
+/** A body a rung answers with: an input phase, an all-phases preset's phase, a phase preset, or a default set's cues or hints alone. */
 type Body = {
     label?: string,
     load?: PhaseLoad,
@@ -178,8 +182,8 @@ type Found<T> = { value: T, level: number, key: string };
 
 /**
  * Where a key is looked up from: the phase it's written for, the field that holds it, the step it
- * serves, where it was written (no level is the presentation's own input), the warning a miss writes,
- * and what a warning calls the thing it names.
+ * serves, where it was written (no level is the presentation's own input), and the warning a miss
+ * writes.
  */
 type LookupSite = {
     phase?: Phase,
@@ -188,16 +192,20 @@ type LookupSite = {
     carrierLevel?: number,
     carrierKey?: string,
     missing: 'KeyNotFound' | 'RefNotFound',
-    noun: string,
 }
 
 /** A cue or hint array a rung answers with, and the set it came from when a ref led to it. */
 type SetPick = { value: unknown[], refField?: string, setLevel?: number, setKey?: string };
 
-/** A set family: where a library keeps it, and what a warning calls one. */
-type SetFamily = { select: (library: PhaseLibrary) => unknown, noun: string };
-const CUE_SETS: SetFamily = { select: (library) => library?.cueSets, noun: 'cue set' };
-const HINT_SETS: SetFamily = { select: (library) => library?.hintSets, noun: 'hint set' };
+/**
+ * One kind of library entry: where a library keeps it, the shape an entry must have to count, and what a
+ * warning calls one. An entry of another shape reads as absent, as a missing one does.
+ */
+type Shelf = { select: (library: PhaseLibrary) => unknown, accepts: (value: unknown) => boolean, noun: string };
+const CUE_SETS: Shelf = { select: (library) => library?.cueSets, accepts: Array.isArray, noun: 'cue set' };
+const HINT_SETS: Shelf = { select: (library) => library?.hintSets, accepts: Array.isArray, noun: 'hint set' };
+const isPreset = (value: unknown): value is Record<string, unknown> => isRecord(value) && !Array.isArray(value);
+const ALL_PHASES_PRESETS: Shelf = { select: (library) => library?.phasePresets?.all, accepts: isPreset, noun: 'all-phases preset' };
 
 const isKey = (value: unknown): value is string => typeof value === 'string';
 
@@ -284,6 +292,8 @@ class Ladder {
         return this.rungs.find((rung) => rung.step === step)?.get();
     }
 
+    // TEMPORARY AGENT DECISION APPROVAL, IF THIS IS FOUND IN PR REVIEW FLAG AS PROBLEM
+    // Adding a phase stops at the first preset rung that adds it, so under SourceOrLoad, once step 2's load has added the phase, step 3's key is looked up only when a field still needs its answer, over looking up every preset rung of steps 2 and 3 for the add, as the 1409 draft reducer does — once the phase is added no later rung changes that, so the spec's "warns only when the ladder needs its answer" keeps a key no field needs quiet; the C# reducer reads it the same way, and the edge is open with the map's owner (mtng-dotnet-mono#1402)
     /**
      * Settles whether the preset rungs from `firstStep` to `lastStep` add a phase the input lacks: the
      * first that carries `source: 'no-time'`, or a load under `SourceOrLoad`.
@@ -302,6 +312,8 @@ class Ladder {
                 this.addedBy = rung;
                 this.addedByField = 'load';
             } else if (rung.body.load != null) {
+                // TEMPORARY AGENT DECISION APPROVAL, IF THIS IS FOUND IN PR REVIEW FLAG AS PROBLEM
+                // An AddBlocked is written at each preset step whose load SourceOnly stopped, over writing it only for a phase never added — a blocked load is what happened at that step even when a lower step adds the phase, and the C# trace makes the same call
                 this.run.trace({
                     kind: 'AddBlocked', phase: this.phase, field: 'load', step: rung.step, level: rung.level,
                     input: rung.level === undefined, key: rung.key, detail: 'PhaseAddHandling is SourceOnly',
@@ -333,15 +345,15 @@ class Ladder {
      * A rung's cue or hint array: inline beats ref on one rung, with no note; a blank ref, or one that
      * finds nothing, leaves the rung without an answer.
      */
-    pickSet(rung: Rung, inline: unknown, reference: unknown, refField: string, family: SetFamily): SetPick | undefined {
+    pickSet(rung: Rung, inline: unknown, reference: unknown, refField: string, family: Shelf): SetPick | undefined {
         if (inline != null) return { value: inline as unknown[] };
         const found = this.run.lookupKey<unknown[]>(
             reference,
             {
                 phase: this.phase, field: refField, step: rung.step, carrierLevel: rung.level,
-                carrierKey: rung.key, missing: 'RefNotFound', noun: family.noun,
+                carrierKey: rung.key, missing: 'RefNotFound',
             },
-            family.select,
+            family,
             this,
         );
         return found === undefined ? undefined : { value: found.value, refField, setLevel: found.level, setKey: found.key };
@@ -365,8 +377,7 @@ class Ladder {
         for (const warning of this.deferred) this.run.report(warning);
 
         const out: Record<string, unknown> = this.inputPhase !== undefined ? { ...this.inputPhase } : { source: 'no-time' };
-        delete out.cuesRef;
-        delete out.timerHintsRef;
+        for (const reference of NAMED_REFERENCES) delete out[reference];
         assign(out, 'label', label?.body.label);
         assign(out, 'load', load?.body.load);
         assign(out, 'phaseCues', cues?.cues(this)?.value);
@@ -375,7 +386,7 @@ class Ladder {
     }
 
     // TEMPORARY AGENT DECISION APPROVAL, IF THIS IS FOUND IN PR REVIEW FLAG AS PROBLEM
-    // The trace writes a field no step set as step 6, names the set (not the preset) for a field a ref filled with the carrier in detail, and writes an AddBlocked at each preset step whose load SourceOnly stopped, over writing unset fields not at all, naming the preset that carried the ref, and writing AddBlocked only for a phase never added — the spec says each field's step, level and key, and step 6 is a step; the set is where the value came from; a blocked load is what happened at that step even when a lower step adds the phase; and the C# trace makes the same three calls
+    // The trace records only what the reduction looked up: a rung no field and no add needed is never built, so its source is never traced as ignored and its keys never as hidden, over building every rung when a trace is asked for — a trace that looked further would report what the result never depended on, and a traced call would look up, and could warn on, keys an untraced one never reads; the one exception is the quiet lookup for an add a gate blocked, marked where it is made; the C# trace makes the same call
     private traceOutput(label: Rung | undefined, load: Rung | undefined, cues: Rung | undefined, hints: Rung | undefined): void {
         const added = this.addedBy;
         if (added !== undefined) {
@@ -402,6 +413,10 @@ class Ladder {
         this.traceField('timerHints', hints, hints?.hints(this));
     }
 
+    // TEMPORARY AGENT DECISION APPROVAL, IF THIS IS FOUND IN PR REVIEW FLAG AS PROBLEM
+    // A field no step set is traced as a FieldSource at step 6, over leaving unset fields out of the trace — the spec records each field's step, level and key, step 6 is a step, and the C# trace writes it the same way
+    // TEMPORARY AGENT DECISION APPROVAL, IF THIS IS FOUND IN PR REVIEW FLAG AS PROBLEM
+    // A field a ref filled is traced with the set's level and key, the ref and the preset that carried it in detail, over naming the carrying preset as the field's source — the set is where the value came from, and the C# trace makes the same call
     private traceField(field: string, winner: Rung | undefined, pick: SetPick | undefined): void {
         if (winner === undefined) {
             this.run.trace({ kind: 'FieldSource', phase: this.phase, field, step: 6, detail: 'set by no step' });
@@ -451,7 +466,7 @@ class ReductionRun {
     private quiet = 0;   // above 0, lookups write no warning and no trace
 
     // TEMPORARY AGENT DECISION APPROVAL, IF THIS IS FOUND IN PR REVIEW FLAG AS PROBLEM
-    // A missing or malformed argument, level, library, entry or input phase reads as absent, an option outside its values as its default, a phase key outside intro, talk and qa passes through with step 1 alone, and an input phase keeps every member it came with but its refs, over throwing a TypeError and dropping a stray phase or member — "it never throws" and "every input phase is output", and the C# reducer makes the same calls for its nulls, enums and stray phase keys
+    // A missing or malformed argument, level, library or input phase reads as absent, a library entry of the wrong shape (a preset that isn't a plain object, a set that isn't an array) reads as missing, and an option outside its values behaves as its default, over throwing a TypeError — the spec says it never throws, and the C# reducer's typed input reads its nulls and unknown enum values the same way
     constructor(
         private readonly input: PresetReductionInput | undefined,
         levels: readonly PhaseLevel[] | undefined,
@@ -470,6 +485,8 @@ class ReductionRun {
         return this.traceEntries !== undefined;
     }
 
+    // TEMPORARY AGENT DECISION APPROVAL, IF THIS IS FOUND IN PR REVIEW FLAG AS PROBLEM
+    // A phase key outside intro, talk and qa passes through with step 1 alone, an input phase keeps every member it came with but those that name something to look up, and the members of prPhasesCalculated beside phases pass through, over dropping whatever the types don't name, as the C# reducer's typed records do — "every input phase is output", the spec passes minutes, source, start, end, fit and resolverNotes through as they came, and a host's own members are data the reduction has no reason to touch
     reduce(): PresetReduction {
         const calculated: unknown = this.input?.prPhasesCalculated;
         const inputPhases = isRecord(calculated) && isRecord(calculated.phases) ? calculated.phases : undefined;
@@ -479,22 +496,25 @@ class ReductionRun {
         for (const phase of [...LADDER, ...stray]) {
             const own = inputPhases !== undefined && Object.hasOwn(inputPhases, phase) ? inputPhases[phase] : undefined;
             const reduced = this.reducePhase(phase as Phase, isRecord(own) ? own as AgendaPhase : undefined);
-            if (reduced !== undefined) phases[phase] = reduced;
+            if (reduced !== undefined) define(phases, phase, reduced);
         }
 
-        const timing = (isRecord(calculated) ? { ...calculated, phases } : { phases }) as AgendaTiming;
+        const timing = detach(isRecord(calculated) ? { ...calculated, phases } : { phases }) as AgendaTiming;
         const reduction: PresetReduction = { timing, warnings: this.warnings };
         if (this.traceEntries !== undefined) reduction.trace = this.traceEntries;
         return reduction;
     }
 
     /**
-     * Looks `key` up across every level, highest first. A missing key is not set; a blank one is not set
-     * either, and is traced. A key that finds nothing warns with the site's kind, and so does a match
-     * several keys on one level share. `deferTo` holds the warnings until its phase is output.
+     * Looks `key` up across every level, highest first, among the shelf's entries of the shape it
+     * accepts. A missing key is not set; a blank one is not set either, and is traced. A key that finds
+     * nothing warns with the site's kind; a match several keys on one level share warns
+     * AmbiguousKeyMatch. `deferTo` holds the warnings until its phase is output.
      */
-    lookupKey<T>(key: unknown, site: LookupSite, select: (library: PhaseLibrary) => unknown, deferTo: Ladder | undefined): Found<T> | undefined {
+    lookupKey<T>(key: unknown, site: LookupSite, shelf: Shelf, deferTo: Ladder | undefined): Found<T> | undefined {
         if (!isKey(key)) return undefined;
+        // TEMPORARY AGENT DECISION APPROVAL, IF THIS IS FOUND IN PR REVIEW FLAG AS PROBLEM
+        // A blank key skipped is traced with the level and key of the preset that holds it, over a key member holding the blank — a blank names nothing, and where it was written is what lets a reader find it; the C# trace makes the same call
         if (isBlankKey(key)) {
             this.trace({
                 kind: 'BlankKeySkipped', phase: site.phase, field: site.field, step: site.step, level: site.carrierLevel,
@@ -504,7 +524,7 @@ class ReductionRun {
         }
 
         for (let level = 0; level < this.levels.length; level++) {
-            const match = this.keys.match<T>(this.entries(level, select), key);
+            const match = this.keys.match<T>(this.entries(level, shelf.select), key, shelf.accepts);
             if (match === undefined) continue;
 
             if (match.count > 1) {
@@ -514,11 +534,11 @@ class ReductionRun {
                     deferTo,
                 );
             }
-            if (this.tracing) this.traceHidden(key, site, select, level);
+            if (this.tracing) this.traceHidden(key, site, shelf, level);
             return { value: match.value, level, key: match.key };
         }
 
-        this.warn(site.missing, site.phase, key, `${site.field} '${key}'${forPhase(site.phase)} finds no ${site.noun} at any level; it counts as not set.`, deferTo);
+        this.warn(site.missing, site.phase, key, `${site.field} '${key}'${forPhase(site.phase)} finds no ${shelf.noun} at any level; it counts as not set.`, deferTo);
         return undefined;
     }
 
@@ -598,7 +618,7 @@ class ReductionRun {
     }
 
     // TEMPORARY AGENT DECISION APPROVAL, IF THIS IS FOUND IN PR REVIEW FLAG AS PROBLEM
-    // A gate is a DefaultCheck with no field, level or key and the option, its evidence and its result in detail; a same-kind skip is a DefaultCheck on the skipped default key's field naming the named preset that skips it; and DefaultKeySource names the level that set a default key, with where the key resolved in detail, written for a key that gave way too — over the option's name in field, leaving the same-kind skip untraced, and writing DefaultKeySource only for the key that won — field holds a wire field everywhere else, the spec puts a gate's evidence in the trace, a default whose silence the trace can't explain is what the trace exists to answer, and the C# trace makes the same calls
+    // A gate's check is traced as a DefaultCheck with no field, level or key, and the option, its evidence and its result in detail, over the option's name in field — field holds a wire field everywhere else in the trace, the spec puts a gate's evidence and result in the trace, and the C# trace makes the same call
     private checkGate(ladder: Ladder, step: number, option: string, handling: DefaultHandling): boolean {
         let applies = false;
         let evidence = 'defaults are off';
@@ -679,9 +699,7 @@ class ReductionRun {
     /** The default all-phases preset: the first key a level sets that finds one, looked up once. */
     private defaultAllPhasesPreset(): DefaultFound<AllPhasesPreset> | undefined {
         if (this.defaultAllPhases !== undefined) return this.defaultAllPhases ?? undefined;
-        const slot = this.defaultSlot<AllPhasesPreset>(
-            undefined, ALL_PHASES_DEFAULT, 4, (keys) => keys.phasePresets?.all, (library) => library?.phasePresets?.all, 'all-phases preset',
-        );
+        const slot = this.defaultSlot<AllPhasesPreset>(undefined, ALL_PHASES_DEFAULT, 4, (keys) => keys.phasePresets?.all, ALL_PHASES_PRESETS);
         if (this.quiet === 0) this.defaultAllPhases = slot ?? null;
         return slot;
     }
@@ -692,18 +710,18 @@ class ReductionRun {
         const phase = ladder.phase;
         const field = phaseDefault(phase);
         const keyOf: KeyOf = (keys) => keys.phasePresets?.[phase];
-        const select = (library: PhaseLibrary) => library?.phasePresets?.[phase];
+        const shelf = phasePresetShelf(phase);
         for (let level = 0; level < this.levels.length; level++) {
-            let found = this.defaultKeyAt<Body>(level, phase, field, 4, keyOf, select, presetNoun(phase));
+            let found = this.defaultKeyAt<Body>(level, phase, field, 4, keyOf, shelf);
             let namedBy = field;
             if (found === undefined && all !== undefined && level === all.namedAt && allBody?.phasePresetRef != null) {
                 found = this.lookupKey<Body>(
                     allBody.phasePresetRef,
                     {
                         phase, field: 'phasePresetRef', step: 4, carrierLevel: all.found.level, carrierKey: all.found.key,
-                        missing: 'RefNotFound', noun: presetNoun(phase),
+                        missing: 'RefNotFound',
                     },
-                    select,
+                    shelf,
                     ladder,
                 );
                 namedBy = 'phasePresetRef';
@@ -717,9 +735,9 @@ class ReductionRun {
     }
 
     /** Step 5's rung for one set family: the phase's default set, from the first level whose key finds one. */
-    private defaultSetRung(phase: Phase, family: 'cueSets' | 'hintSets', sets: SetFamily, body: (set: unknown[]) => Body): Rung | undefined {
+    private defaultSetRung(phase: Phase, family: 'cueSets' | 'hintSets', sets: Shelf, body: (set: unknown[]) => Body): Rung | undefined {
         const field = `defaultKeys.${family}.${phase}`;
-        const slot = this.defaultSlot<unknown[]>(phase, field, 5, (keys) => keys[family]?.[phase], sets.select, sets.noun);
+        const slot = this.defaultSlot<unknown[]>(phase, field, 5, (keys) => keys[family]?.[phase], sets);
         return slot === undefined ? undefined : new Rung(5, body(slot.found.value), slot.found.level, slot.found.key, field);
     }
 
@@ -727,11 +745,9 @@ class ReductionRun {
      * A default key: the first level that sets one that finds something, the key looked up across every
      * level. A blank key, or one that finds nothing, gives way to the next level's.
      */
-    private defaultSlot<T>(
-        phase: Phase | undefined, field: string, step: number, keyOf: KeyOf, select: (library: PhaseLibrary) => unknown, noun: string,
-    ): DefaultFound<T> | undefined {
+    private defaultSlot<T>(phase: Phase | undefined, field: string, step: number, keyOf: KeyOf, shelf: Shelf): DefaultFound<T> | undefined {
         for (let level = 0; level < this.levels.length; level++) {
-            const found = this.defaultKeyAt<T>(level, phase, field, step, keyOf, select, noun);
+            const found = this.defaultKeyAt<T>(level, phase, field, step, keyOf, shelf);
             if (found !== undefined) {
                 this.traceHiddenDefaults(phase, field, step, keyOf, level);
                 return { found, namedAt: level };
@@ -741,11 +757,11 @@ class ReductionRun {
     }
 
     /** The default key one level sets, looked up across every level; undefined when it sets none, sets a blank one, or the key finds nothing. */
-    private defaultKeyAt<T>(
-        level: number, phase: Phase | undefined, field: string, step: number, keyOf: KeyOf, select: (library: PhaseLibrary) => unknown, noun: string,
-    ): Found<T> | undefined {
+    private defaultKeyAt<T>(level: number, phase: Phase | undefined, field: string, step: number, keyOf: KeyOf, shelf: Shelf): Found<T> | undefined {
         const key = this.defaultKeyOf(level, keyOf);
-        const found = this.lookupKey<T>(key, { phase, field, step, carrierLevel: level, missing: 'KeyNotFound', noun }, select, undefined);
+        const found = this.lookupKey<T>(key, { phase, field, step, carrierLevel: level, missing: 'KeyNotFound' }, shelf, undefined);
+        // TEMPORARY AGENT DECISION APPROVAL, IF THIS IS FOUND IN PR REVIEW FLAG AS PROBLEM
+        // DefaultKeySource is written for every default key the ladder looked up, one that gave way included, with where it resolved in detail, over writing it only for the key that won — the spec records each default key's level, and a key that gave way is why a lower level's default applies; the C# trace makes the same call
         if (isKey(key) && !isBlankKey(key)) {
             this.trace({
                 kind: 'DefaultKeySource', phase, field, step, level, key,
@@ -755,6 +771,8 @@ class ReductionRun {
         return found;
     }
 
+    // TEMPORARY AGENT DECISION APPROVAL, IF THIS IS FOUND IN PR REVIEW FLAG AS PROBLEM
+    // A same-kind skip is traced as a DefaultCheck on the skipped default key's field, naming the named preset that skips it, over leaving the skip untraced — a default whose silence the trace can't explain is what the trace exists to answer, and the C# trace makes the same call
     /** Traces a same-kind skip, when some level sets the default key it skips. */
     private traceSkip(keyOf: KeyOf, phase: Phase, field: string, named: Rung, detail: string): void {
         if (!this.tracing) return;
@@ -790,8 +808,8 @@ class ReductionRun {
         if (this.namedAllPhases === undefined) {
             this.namedAllPhases = this.lookupKey<AllPhasesPreset>(
                 this.input?.prPhasesPreset,
-                { field: 'prPhasesPreset', step: 2, missing: 'KeyNotFound', noun: 'all-phases preset' },
-                (library) => library?.phasePresets?.all,
+                { field: 'prPhasesPreset', step: 2, missing: 'KeyNotFound' },
+                ALL_PHASES_PRESETS,
                 undefined,
             ) ?? null;
         }
@@ -808,11 +826,11 @@ class ReductionRun {
     private namedPhasePresetRung(ladder: Ladder): Rung | undefined {
         const phase = ladder.phase;
         const field = PRESENTATION_KEYS[phase];
-        const select = (library: PhaseLibrary) => library?.phasePresets?.[phase];
+        const shelf = phasePresetShelf(phase);
         const named = this.lookupKey<Body>(
             this.input?.[field],
-            { phase, field, step: 3, missing: 'KeyNotFound', noun: presetNoun(phase) },
-            select,
+            { phase, field, step: 3, missing: 'KeyNotFound' },
+            shelf,
             undefined,
         );
         if (named !== undefined) return this.phasePresetRung(ladder, 3, named, undefined);
@@ -823,9 +841,9 @@ class ReductionRun {
                 allPhases.body.phasePresetRef,
                 {
                     phase, field: 'phasePresetRef', step: 3, carrierLevel: allPhases.level, carrierKey: allPhases.key,
-                    missing: 'RefNotFound', noun: presetNoun(phase),
+                    missing: 'RefNotFound',
                 },
-                select,
+                shelf,
                 ladder,
             );
             if (referenced !== undefined) return this.phasePresetRung(ladder, 3, referenced, 'phasePresetRef');
@@ -835,7 +853,7 @@ class ReductionRun {
     }
 
     // TEMPORARY AGENT DECISION APPROVAL, IF THIS IS FOUND IN PR REVIEW FLAG AS PROBLEM
-    // ChainIgnored names the ignored phasePresetRef as its key and is written when the ladder uses the phase preset carrying it, over naming the carrying preset's key — the warning reports the name the ladder ignores, as KeyNotFound and RefNotFound report the name that found nothing, and the C# reducer reads it the same way
+    // ChainIgnored names the ignored phasePresetRef as its key, over naming the carrying preset's key — the warning reports the name the ladder ignores, as KeyNotFound and RefNotFound report the name that found nothing, and the C# reducer reads it the same way
     private phasePresetRung(ladder: Ladder, step: number, found: Found<Body>, namedBy: string | undefined): Rung {
         const body: Body = isRecord(found.value) ? found.value : {};
         const chain = body.phasePresetRef;
@@ -858,9 +876,9 @@ class ReductionRun {
         else this.report(warning);
     }
 
-    private traceHidden(key: string, site: LookupSite, select: (library: PhaseLibrary) => unknown, winner: number): void {
+    private traceHidden(key: string, site: LookupSite, shelf: Shelf, winner: number): void {
         for (let level = winner + 1; level < this.levels.length; level++) {
-            const hidden = this.keys.match<unknown>(this.entries(level, select), key);
+            const hidden = this.keys.match<unknown>(this.entries(level, shelf.select), key, shelf.accepts);
             if (hidden !== undefined) {
                 this.trace({
                     kind: 'HiddenKey', phase: site.phase, field: site.field, step: site.step, level,
@@ -901,8 +919,43 @@ const knownHandling = (value: unknown): DefaultHandling =>
 
 /** An all-phases preset's body for one phase, when it has one. */
 const bodyFor = (preset: unknown, phase: Phase): Body | undefined => {
-    const body = isRecord(preset) ? preset[phase] : undefined;
-    return isRecord(body) ? body as Body : undefined;
+    const body = isPreset(preset) ? preset[phase] : undefined;
+    return isPreset(body) ? body as Body : undefined;
+};
+
+const phasePresetShelf = (phase: Phase): Shelf =>
+    ({ select: (library) => library?.phasePresets?.[phase], accepts: isPreset, noun: presetNoun(phase) });
+
+/** The members that name something to look up: none survives into the output. */
+const NAMED_REFERENCES = ['cuesRef', 'timerHintsRef', 'phasePresetRef', 'prPhasesPreset', 'prIntroPreset', 'prTalkPreset', 'prQaPreset'] as const;
+
+/** Sets `key` as an own member, `__proto__` included, where assigning it would reach the prototype. */
+const define = (target: Record<string, unknown>, key: string, value: unknown): void => {
+    Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
+};
+
+// TEMPORARY AGENT DECISION APPROVAL, IF THIS IS FOUND IN PR REVIEW FLAG AS PROBLEM
+// The result is a copy of plain data, sharing no array or object with the input or the libraries, over handing back the input's and the libraries' own arrays and objects — the spec lets the caller append the warnings to resolverNotes, which would otherwise write into its input, and a caller sorting a phase's cues would reorder a library's set for every later reduction; the C# reducer's records are read-only, which a TypeScript result can only match by copying
+/**
+ * A copy of plain data, arrays and plain objects all the way down, so the result shares nothing a caller
+ * could change with the input or the libraries. Anything else is kept as it is; a cycle is copied as one.
+ */
+const detach = (value: unknown, copies = new Map<object, unknown>()): unknown => {
+    if (typeof value !== 'object' || value === null) return value;
+    const done = copies.get(value);
+    if (done !== undefined) return done;
+    if (Array.isArray(value)) {
+        const copy: unknown[] = [];
+        copies.set(value, copy);
+        for (const item of value) copy.push(detach(item, copies));
+        return copy;
+    }
+    const prototype: unknown = Object.getPrototypeOf(value);
+    if (prototype !== Object.prototype && prototype !== null) return value;
+    const copy: Record<string, unknown> = {};
+    copies.set(value, copy);
+    for (const key of Object.keys(value)) define(copy, key, detach((value as Record<string, unknown>)[key], copies));
+    return copy;
 };
 
 const PRESENTATION_KEYS: Record<Phase, 'prIntroPreset' | 'prTalkPreset' | 'prQaPreset'> = {

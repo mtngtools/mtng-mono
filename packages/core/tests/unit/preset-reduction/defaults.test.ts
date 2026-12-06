@@ -144,6 +144,17 @@ describe('preset reduction: defaults', () => {
         expectWarnings(reduction);
     });
 
+    it('a default key matches under the key options', () => {
+        const talk = phaseOf(reduceWith(
+            talkInput(),
+            { keySpaceHandling: 'Trim' },
+            false,
+            level({ defaultKeys: { cueSets: { talk: ' talk-standard\t' } }, cueSets: { 'talk-standard': [WARN] } }),
+        ), 'talk');
+
+        expect(talk.phaseCues).toStrictEqual([WARN]);
+    });
+
     it("an empty default preset or set turns a lower level's default off", () => {
         const talk = phaseOf(reduce(
             talkInput(),
@@ -165,6 +176,18 @@ describe('preset reduction: defaults', () => {
         })), 'talk');
 
         expect(talk).toStrictEqual({ source: 'concrete', minutes: 30, label: 'Named' });
+    });
+
+    it("a phase preset the named all-phases preset's phasePresetRef names skips the default phase preset", () => {
+        const talk = phaseOf(reduce(talkInput({ prPhasesPreset: 'workshop' }), level({
+            defaultKeys: { phasePresets: { talk: 'default-talk' } },
+            phasePresets: {
+                all: { workshop: { talk: { phasePresetRef: 'long-talk' } } },
+                talk: { 'long-talk': { label: 'Long talk' }, 'default-talk': { label: 'Default', load: 'auto' } },
+            },
+        })), 'talk');
+
+        expect(talk).toStrictEqual({ source: 'concrete', minutes: 30, label: 'Long talk' });
     });
 
     it('a named phase key that finds nothing skips nothing', () => {

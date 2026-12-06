@@ -146,7 +146,7 @@ describe('preset reduction: the ladder', () => {
             level({ hintSets: { 'qa-remaining': hints } }),
         ), 'qa');
 
-        expect(qa.timerHints).toBe(hints);
+        expect(qa.timerHints).toStrictEqual([REMAINING]);
         expect(qa).not.toHaveProperty('timerHintsRef');
     });
 

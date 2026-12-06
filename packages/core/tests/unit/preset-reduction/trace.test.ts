@@ -161,7 +161,9 @@ describe('preset reduction: the trace', () => {
     });
 
     it('an entry holds only the members it has', () => {
-        for (const entry of traced(talkInput({ prTalkPreset: 'gone' })).trace ?? []) {
+        const trace = traced(talkInput({ prTalkPreset: 'gone' })).trace ?? [];
+        expect(trace.length).toBeGreaterThan(0);
+        for (const entry of trace) {
             for (const value of Object.values(entry)) expect(value).not.toBeUndefined();
         }
     });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AgendaPhase, AllPhasesPresetPhase, PhasePreset } from '../../../src/index';
-import { PROTECT_QA, WARN, allPresets, concrete, expectWarnings, input, level, noTime, phaseOf, reduce, reduceWith, talkInput, talkPresets } from './helpers';
+import { PROTECT_QA, TIMES_UP, WARN, allPresets, concrete, expectWarnings, input, level, noTime, phaseOf, reduce, reduceWith, talkInput, talkPresets } from './helpers';
 
 // The warnings: what writes each, that a key or ref warns only when the ladder needs its answer, once
 // per (kind, phase, key), and that no text quotes a field's value.
@@ -209,6 +209,42 @@ describe('preset reduction: warnings', () => {
         expectWarnings(reduction, ['AmbiguousKeyMatch', 'qa', 'QA-HELD']);
     });
 
+    it('an ambiguous set ref in a phase that is output warns', () => {
+        const reduction = reduceWith(
+            input({ talk: concrete(30, { cuesRef: 'TALK' }) }),
+            { keyCaseHandling: 'IgnoreCase' },
+            false,
+            level({ cueSets: { tALK: [TIMES_UP], Talk: [WARN] } }),
+        );
+
+        expect(phaseOf(reduction, 'talk').phaseCues).toStrictEqual([WARN]);
+        expectWarnings(reduction, ['AmbiguousKeyMatch', 'talk', 'TALK']);
+    });
+
+    it('an ambiguous default key warns', () => {
+        const reduction = reduceWith(
+            talkInput(),
+            { keyCaseHandling: 'IgnoreCase' },
+            false,
+            level({ defaultKeys: { cueSets: { talk: 'STANDARD' } }, cueSets: { standard: [TIMES_UP], Standard: [WARN] } }),
+        );
+
+        expect(phaseOf(reduction, 'talk').phaseCues).toStrictEqual([WARN]);
+        expectWarnings(reduction, ['AmbiguousKeyMatch', 'talk', 'STANDARD']);
+    });
+
+    it("a phasePresetRef finds only the phase's own presets", () => {
+        const reduction = reduce(talkInput({ prPhasesPreset: 'workshop' }), level({
+            phasePresets: {
+                all: { workshop: { talk: { phasePresetRef: 'held' } }, held: { talk: { label: 'All-phases' } } },
+                qa: { held: { label: 'Qa' } },
+            },
+        }));
+
+        expect(phaseOf(reduction, 'talk')).toStrictEqual({ source: 'concrete', minutes: 30 });
+        expectWarnings(reduction, ['RefNotFound', 'talk', 'held']);
+    });
+
     it("no text quotes a field's value or the presentation id", () => {
         const reduction = reduceWith(
             {
@@ -232,6 +268,7 @@ describe('preset reduction: warnings', () => {
 
         expect(reduction.warnings.map((warning) => warning.kind).sort()).toStrictEqual(['AmbiguousKeyMatch', 'ChainIgnored', 'RefNotFound']);
         for (const warning of reduction.warnings) expect(warning.text).not.toContain('secret');
+        expect(reduction.trace?.length).toBeGreaterThan(0);
         for (const entry of reduction.trace ?? []) expect(JSON.stringify(entry)).not.toContain('secret');
     });
 });

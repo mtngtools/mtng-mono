@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { DefaultHandling, PhaseLevel, PresetReducerOptions, PresentationPhaseCue } from '../../../src/index';
 import { WARN, concrete, expectWarnings, input, level, noTime, phaseOf, reduceWith, talkInput } from './helpers';
 
-// The two gates: presetDefaultHandling over step 4 and cueHintDefaultHandling over step 5, each phase
+// The gates: presetDefaultHandling over step 4 and cueHintDefaultHandling over step 5, each phase
 // checked on its own, and a default its gate stops never looked up for the answer, so never warned.
 
 const OTHER: PresentationPhaseCue = { label: 'other', at: 2 };
@@ -35,14 +35,14 @@ describe('preset reduction: the default gates', () => {
 
     it('IfPhaseExists counts a phase a named preset added', () => {
         const reduction = reduceWith(talkInput({ prIntroPreset: 'welcome' }), presetGate('IfPhaseExists'), false, level({
-            defaultKeys: { phasePresets: { intro: 'intro-next' } },
-            phasePresets: { intro: { welcome: { source: 'no-time', label: 'Welcome' }, 'intro-next': { load: 'next' } } },
+            defaultKeys: { phasePresets: { all: 'workshop' } },
+            phasePresets: { intro: { welcome: { source: 'no-time', label: 'Welcome' } }, all: { workshop: { intro: { load: 'next' } } } },
         }));
 
-        expect(phaseOf(reduction, 'intro')).toStrictEqual({ source: 'no-time', label: 'Welcome' });
+        expect(phaseOf(reduction, 'intro')).toStrictEqual({ source: 'no-time', label: 'Welcome', load: 'next' });
     });
 
-    it('IfNothingSet applies step 4 only where steps 1 to 3 set none of the four fields', () => {
+    it('IfNothingSet applies step 4 only where steps 1 to 3 set none of label, load, cues and hints', () => {
         const reduction = reduceWith(
             input({ talk: concrete(), qa: concrete(10, { load: 'auto' }) }),
             presetGate('IfNothingSet'),
@@ -59,7 +59,7 @@ describe('preset reduction: the default gates', () => {
         });
     });
 
-    it('IfNothingSet applies step 5 only where steps 1 to 4 set none of the four fields', () => {
+    it('IfNothingSet applies step 5 only where steps 1 to 4 set none of label, load, cues and hints', () => {
         const reduction = reduceWith(
             input({ talk: concrete(), qa: concrete(10) }),
             setGate('IfNothingSet'),
