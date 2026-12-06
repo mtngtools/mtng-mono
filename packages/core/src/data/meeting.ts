@@ -9,18 +9,12 @@ export type TzConfig = {
 
 export type MeetingBase = {
     mtDir: string,
+    mtPhaseLibrary?: PhaseLibrary, // see PhaseLibrary
 }
 
 export type Meeting = Simplify<MeetingBase & {
     mtSlug?: string,
     mtName: string,
-    // Named cue/timer-hint libraries (#47). The meeting is the PRIMARY store — sessions/presentations
-    // usually just reference into these by key (see `cuesRef`/`timerHintsRef`; a session may shadow a key
-    // via `ssCueSets`/`ssHintSets`). Per-phase namespaces, each with its own optional `default` key.
-    mtCueSets?: PhaseNamedSets<PresentationPhaseCue>,
-    mtHintSets?: PhaseNamedSets<PresentationPhaseTimerHint>,
-    // Named phase-preset library (#55) — the PRIMARY store, referenced by `prPhasesPreset`. See PhasePresetLibrary.
-    mtPhasePresets?: PhasePresetLibrary,
 } & TzConfig>;
 
 export type MeetingDataVersion = {
@@ -45,6 +39,7 @@ export type RoomBase = Simplify<HasRoomId & {
     rmType?: string,
     rmTags?: string[],
     rmMetadata?: Record<string, unknown>,
+    rmPhaseLibrary?: PhaseLibrary, // see PhaseLibrary
 }>;
 
 export type Room = Simplify<RoomBase & {
@@ -72,17 +67,10 @@ export type SessionBase = Simplify<{
     ssMetadata?: Record<string, unknown>,
     ssSpeakerNames?: string[], // optional array of all speaker names for session summaries
     ssModeratorNames?: string[], // optional array of all moderator names for session summaries
-    ssPhaseDefaults?: SessionPhaseDefaults, // session-wide default cues/timerHints per presentation phase; see spec/data/meeting/presentation-timing/
-    // Session-level named cue/hint libraries (#47) — add to, or shadow same-key entries of, the meeting's
-    // `mt*Sets`. Optional/rarely populated: the meeting is normally the sole store. Ref lookup is session-lib
-    // THEN meeting-lib.
-    ssCueSets?: PhaseNamedSets<PresentationPhaseCue>,
-    ssHintSets?: PhaseNamedSets<PresentationPhaseTimerHint>,
-    // Session-level phase-preset library (#55) — optional; adds/shadows meeting presets of the same key. Lookup is session THEN meeting.
-    ssPhasePresets?: PhasePresetLibrary,
+    ssPhaseLibrary?: PhaseLibrary, // see PhaseLibrary
 } & Partial<HasRoomId>>;
 
-// --- Presentation phase timing (spec: spec/data/meeting/presentation-timing/) ---
+// --- Presentation phase timing (spec: packages/core/src/data/spec/presentation-timing/README.md) ---
 
 // Shared minutes-or-percent encoding (#46). The explicit `unit` discriminator (no magic-number
 // sentinels) keeps this portable to C#/.NET per ADR-0005. The percentage denominator is fixed by the
@@ -94,8 +82,8 @@ export type TimingQuantity = {
 }
 
 export type PresentationPhaseCue = {
-    kind: string,               // 'warn' | 'warn2' | 'over' | 'over2' or any custom string — a consumer-facing
-                                 //   label only; plays no role in the timing calculation itself
+    label: string,              // 'warn' | 'warn2' | 'over' | 'over2' or any custom string — consumer-facing
+                                 //   only; plays no role in the timing calculation itself
     anchor?: 'start' | 'end',   // defaults 'end'
     at: number,                 // signed threshold. anchor 'end': positive = before end, negative = after end.
                                  //   anchor 'start': positive = after start, negative = before start.
@@ -138,27 +126,26 @@ export type PresentationPhaseTimerHint =
 //   ignore (default) — do nothing                          · next   — set-and-hold the NEXT phase as a preview
 export type PhaseLoad = 'auto' | 'auto-paused' | 'clear' | 'ignore' | 'next';
 
-// The shared phase base (#54): the four "not-a-duration, not-a-ref" props carried VERBATIM across the raw,
-// calculated, and resolved tiers. Concrete-only and ref-free — no `minutes`, no `*Ref` — precisely so a phase-
-// preset body (PresentationPhasesPreset, #55) can reuse it as a terminal "quick copy of everything" value.
+// The shared phase base: the four "not-a-duration, not-a-ref" props carried VERBATIM through every phase tier.
+// Ref-free — no `minutes`, no `*Ref` — so the refs stay apart from the values they resolve to. A preset body
+// (PhasePreset) extends it.
 export type PresentationPhaseBase = {
     label?: string,      // overrides the default agenda label (Introduction / Talk / Questions) for this phase
     load?: PhaseLoad,    // timer load directive (see PhaseLoad); absent ⇒ effective 'ignore'
-    cues?: PresentationPhaseCue[],
+    phaseCues?: PresentationPhaseCue[],
     timerHints?: PresentationPhaseTimerHint[],
 }
 
-// The cue/hint named-ref pair (#48/#54). Deliberately OUTSIDE PresentationPhaseBase so preset bodies stay
-// concrete-only. Mixed into the raw + calculated phase tiers (which carry cue/hint SOURCES forward unresolved),
-// and NEVER into the resolved tier (which holds deref'd arrays only). A `*Ref` names a key resolved session-lib
-// THEN meeting-lib; a dangling ref falls through the precedence ladder (+resolverNotes). If both the inline array
-// (from the base) and its `*Ref` are set, the inline array WINS (+resolverNotes). See the ladder in the spec.
+// The cue/hint named-ref pair, each naming a set in a phase library (PhaseLibrary.cueSets / hintSets).
+// Deliberately OUTSIDE PresentationPhaseBase: the calculated tier forwards both unresolved, and preset reduction
+// resolves them away. If the inline array (from the base) and its `*Ref` are both set on one step, the inline
+// array wins, with no note.
 export type HasTimerCueHintRefs = {
     cuesRef?: string,
     timerHintsRef?: string,
 }
 
-// Raw/authored phase (#54) = base + cue/hint refs + the dual-encoded `minutes`.
+// Raw/authored phase = base + cue/hint refs + the dual-encoded `minutes`.
 export type PresentationPhase = Simplify<PresentationPhaseBase & HasTimerCueHintRefs & {
     minutes?: number,   // raw wire/DB encoding: >0 concrete (fractions allowed) · 0/omit/absent-key = phase
                          //   doesn't exist · −1 = fill (elastic, absorbs remaining block time) · −2 = no-time
@@ -200,59 +187,50 @@ export type PresentationPhases = {
     qa?: PresentationPhase,
 }
 
-// Phase presets (#55) — a "quick copy of everything": one named object supplying all three phases'
-// PresentationPhaseBase props (label/load/cues/timerHints) at once, for speaker systems that can set only one
-// field (`prPhasesPreset`). Behavior/display ONLY — no `minutes` (durations stay schedule-driven) and no `*Ref`
-// (bodies are terminal/concrete). Complements the finer-grained per-phase cuesRef/timerHintsRef (targeted reuse).
-export type PresentationPhasesPreset = {
-    intro?: PresentationPhaseBase,
-    talk?: PresentationPhaseBase,
-    qa?: PresentationPhaseBase,
+// --- The phase library (spec: presentation-timing §The phase library) ---
+
+// A preset body: the base's props plus refs into cue and hint sets. It never carries `minutes` — a preset never
+// changes how long a phase is. `source: 'no-time'` adds the phase when the input lacks it (§Adding a phase).
+export type PhasePreset = Simplify<PresentationPhaseBase & HasTimerCueHintRefs & {
+    source?: 'no-time',
+}>;
+
+// One phase of an all-phases preset. `phasePresetRef` names a phase preset of this phase: the one link allowed
+// from a preset to another.
+export type AllPhasesPresetPhase = Simplify<PhasePreset & {
+    phasePresetRef?: string,
+}>;
+
+export type AllPhasesPreset = {
+    intro?: AllPhasesPresetPhase,
+    talk?: AllPhasesPresetPhase,
+    qa?: AllPhasesPresetPhase,
 }
 
-// Preset library — a FLAT map (preset name → whole-presentation preset), hosted at Meeting (`mtPhasePresets`,
-// primary) and Session (`ssPhasePresets`, shadows meeting for the same key). Unlike NamedSets there is no per-phase
-// namespace (a preset already spans all phases) and no `default` (a preset is opted into by naming it in
-// `prPhasesPreset`). Lookup resolves session-lib THEN meeting-lib; a dangling key falls through as if `prPhasesPreset`
-// were unset (+resolverNotes). Resolved at the RESOLVED tier only — never affects durations. See spec.
-export type PhasePresetLibrary = Record<string, PresentationPhasesPreset>;
-
-// A session default is a session-wide CUE/HINT policy — the same inline-OR-ref union as a PresentationPhase's
-// cue/hint source (#48; literal wins if both, dangling ref falls through). Deliberately NARROW (#55): cues/timerHints
-// only, NO label/load — label falls back to the built-in phase name, and load's session-wide default is the room's
-// job (downstream host phaseLoading), not authored here.
-export type SessionPhaseDefault = Simplify<{
-    cues?: PresentationPhaseCue[],
-    timerHints?: PresentationPhaseTimerHint[],
-} & HasTimerCueHintRefs>;
-
-export type SessionPhaseDefaults = {
-    intro?: SessionPhaseDefault,
-    talk?: SessionPhaseDefault,
-    qa?: SessionPhaseDefault,
-}
-
-// Named, reusable cue/hint libraries (#47). One namespace per phase; within a namespace, `sets` maps a
-// string key to one phase's array, and `default` optionally names the key used when nothing more specific
-// applies. Keyed map (unordered — C# Dictionary; ADR-0005), so the default is a single string, not a per-set
-// flag. Referenced by `cuesRef`/`timerHintsRef` (PresentationPhase / SessionPhaseDefault) and hosted at both
-// Meeting (`mt*Sets`, primary) and Session (`ss*Sets`, shadowing) level.
-export type NamedSets<T> = {
-    sets: Record<string, T[]>,   // key → a set (one phase's array)
-    default?: string,            // names a key in `sets`; absent = no default
-}
-
-export type PhaseNamedSets<T> = {
-    intro?: NamedSets<T>,
-    talk?: NamedSets<T>,
-    qa?: NamedSets<T>,
+// Reusable cue sets, hint sets and presets, picked by a single string key. The same shape wherever it lives:
+// MeetingBase.mtPhaseLibrary, SessionBase.ssPhaseLibrary, RoomBase.rmPhaseLibrary, or anywhere a host keeps one.
+// Preset keys are scoped per kind; cue sets are one flat namespace, and hint sets another. A blank key (empty,
+// or ASCII whitespace only) counts as not set. Keyed maps are unordered (C# Dictionary; ADR-0005).
+export type PhaseLibrary = {
+    phasePresets?: {
+        all?: Record<string, AllPhasesPreset>,
+        intro?: Record<string, PhasePreset>,
+        talk?: Record<string, PhasePreset>,
+        qa?: Record<string, PhasePreset>,
+    },
+    cueSets?: Record<string, PresentationPhaseCue[]>,
+    hintSets?: Record<string, PresentationPhaseTimerHint[]>,
+    defaultKeys?: {       // each applies where nothing more specific is set (§Defaults)
+        phasePresets?: { all?: string, intro?: string, talk?: string, qa?: string },
+        cueSets?: { intro?: string, talk?: string, qa?: string },
+        hintSets?: { intro?: string, talk?: string, qa?: string },
+    },
 }
 
 // Complex-resolver output (see "Calculated Types Pattern", packages/core/src/data/spec/README.md) —
 // distinct from the simple default-filling "Resolved Types Pattern" used elsewhere in this file.
 
-// Per-phase computed timing (#54) — the concrete duration fields, factored into their own mixin so the
-// calculated and resolved tiers share exactly this shape (ResolvedPresentationPhase = base + THIS).
+// Per-phase computed timing — the concrete duration fields, factored into their own mixin.
 export type PhaseCalculatedTiming = {
     minutes: number,     // resolved concrete duration; 0 for no-time or a starved fill
     start: UnixTimestampMs,
@@ -260,10 +238,9 @@ export type PhaseCalculatedTiming = {
     source: 'concrete' | 'fill' | 'no-time' | 'normalized-fill' | 'normalized-no-time',
 }
 
-// Calculated phase (#54) = the shared base + cue/hint refs + computed timing. Durations are resolved here, but
+// Calculated phase = the shared base + cue/hint refs + computed timing. Durations are resolved here, but
 // cue/hint SOURCES ride along UNRESOLVED — the phase's own inline arrays (via the base) and its `*Ref`s (via the
-// mixin) are carried forward verbatim; the precedence ladder + ref/preset deref run later, at the Resolved tier.
-// Presets NEVER reach this tier (they carry no `minutes`, so durations are computed without them).
+// mixin) are carried forward verbatim for preset reduction to resolve. Presets never change a duration.
 export type PresentationCalculatedPhase = Simplify<PresentationPhaseBase & HasTimerCueHintRefs & PhaseCalculatedTiming>;
 
 export type PresentationCalculatedPhases = {
@@ -277,10 +254,28 @@ export type PhaseFit =
     | { fit: 'slack', slackMin: number }
     | { fit: 'overflow', overMin: number };
 
+// The calculator's output: strict, because consumers of calculation depend on `fit` and `resolverNotes`.
+// Every PresentationCalculatedTiming is an AgendaTiming.
 export type PresentationCalculatedTiming = {
     phases: PresentationCalculatedPhases,
     fit: PhaseFit,
     resolverNotes: string[], // resolver data-quality diagnostics (e.g. "≥2 fill normalized") — NOT the cue schedule
+}
+
+// The slimmer calculated shape room data carries, and the one preset reduction takes and gives back. Preset
+// reduction's output — the Resolved tier — is an AgendaTiming with every key and ref resolved away: a phase it
+// added has no `minutes`, `start` or `end`, and `fit` may be absent.
+export type AgendaPhase = Simplify<PresentationPhaseBase & HasTimerCueHintRefs & {
+    source: PhaseCalculatedTiming['source'], // required: it is what says a phase exists with no time
+    minutes?: number,       // required, except on 'no-time' and 'normalized-no-time', where absent reads as 0
+    start?: UnixTimestampMs,
+    end?: UnixTimestampMs,  // end carries start
+}>;
+
+export type AgendaTiming = {
+    phases: { intro?: AgendaPhase, talk?: AgendaPhase, qa?: AgendaPhase },
+    fit?: PhaseFit,
+    resolverNotes?: string[],
 }
 
 export type PresentationBase = {
@@ -299,9 +294,11 @@ export type PresentationBase = {
     prSecondaryTags?: string[],
     prMetadata?: Record<string, unknown>,
     prPhases?: PresentationPhases,               // raw/authored per-phase data
-    prPhasesPreset?: string,                     // names a PresentationPhasesPreset in the mt/ssPhasePresets library (#55) —
-                                                  //   a "quick copy of everything"; resolved at the Resolved tier, never affects durations
-    prPhasesCalculated?: PresentationCalculatedTiming, // cached complex-resolver output; absent until computed
+    prPhasesPreset?: string,                     // names an all-phases preset (PhaseLibrary.phasePresets.all)
+    prIntroPreset?: string,                      // each names a phase preset of its phase (PhaseLibrary.phasePresets.<phase>)
+    prTalkPreset?: string,
+    prQaPreset?: string,
+    prPhasesCalculated?: AgendaTiming,           // cached complex-resolver output, maybe reduced; absent until computed
 }
 
 export type SpeakerBase = {
@@ -365,37 +362,6 @@ export type ResolvedPresentation<
     prSpeakers: ResolvedSpeaker<SP>[];
     prModerators: ResolvedSpeaker<SP>[] | string[];
 }>;
-
-// Simple-fallback tier (this file's ordinary "Resolved Types Pattern", not the complex resolver above) =
-// the shared base (its label/load/cues/timerHints now hold the EFFECTIVE, deref'd values) + computed timing.
-// It carries NO `*Ref` (refs are resolved away here) — that's how it differs structurally from Calculated.
-//
-// Resolution runs PER (phase, prop) over {label, cues, timerHints, load} (#55): props merge ACROSS a phase
-// (each sourced independently), and a winning array/value REPLACES whole (never element-merges; an explicit
-// [] counts as present). Rungs, first present wins:
-//   1. explicit        — prPhases.<phase>.<prop>                    (cues/timerHints: inline | *Ref, inline wins if both)
-//   2. preset          — <resolved prPhasesPreset>.<phase>.<prop>   (concrete; no ref)
-//   3. session default — ssPhaseDefaults.<phase>.<prop>             (cues/timerHints ONLY; inline | *Ref)
-//   4. library default — ssCueSets/ssHintSets.<phase>.default else mt* (cues/timerHints ONLY)
-//   5. none            — label ⇒ built-in phase name (UI); load ⇒ effective 'ignore'
-// Any *Ref (and the prPhasesPreset key) resolves session-lib THEN meeting-lib; a dangling ref/key falls through
-// to the next rung (+resolverNotes). Selected arrays are carried VERBATIM — % → minutes is the timer's at
-// runtime, never baked here. Durations pass through from PresentationCalculatedPhase unchanged; presets touch
-// only cues/hints/label/load, never durations. Callers supply prPhasesCalculated, prPhasesPreset + libraries,
-// ssPhaseDefaults/ss*Sets, mt*Sets; the lookup itself is the caller's (out of this spec's scope).
-export type ResolvedPresentationPhase = Simplify<PresentationPhaseBase & PhaseCalculatedTiming>;
-
-export type ResolvedPresentationPhases = {
-    intro?: ResolvedPresentationPhase,
-    talk?: ResolvedPresentationPhase,
-    qa?: ResolvedPresentationPhase,
-}
-
-export type ResolvedPresentationTiming = {
-    phases: ResolvedPresentationPhases,
-    fit: PhaseFit,
-    resolverNotes: string[],
-}
 
 export type ResolvedSession<
     SP extends SpeakerBase = SpeakerBase,
