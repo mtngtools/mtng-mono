@@ -83,12 +83,14 @@ export type PresetWarning = {
 }
 
 // TEMPORARY AGENT NAMING APPROVAL, IF THIS IS FOUND IN PR REVIEW FLAG AS PROBLEM
-// PresetTraceEntry and PresetTraceKind, with the kinds FieldSource, HiddenKey, BlankKeySkipped, PhaseOrigin, SourceIgnored and AddBlocked, over PresetReductionTraceEntry and camelCase kinds — the C# reducer's record, enum and members carry these names, and PascalCase kinds read like the warning kinds the spec sets
+// PresetTraceEntry and PresetTraceKind, with the kinds FieldSource, DefaultKeySource, HiddenKey, BlankKeySkipped, DefaultCheck, PhaseOrigin, SourceIgnored and AddBlocked, over PresetReductionTraceEntry and camelCase kinds — the C# reducer's record, enum and members carry these names, and PascalCase kinds read like the warning kinds the spec sets
 /** What a trace entry records. */
 export type PresetTraceKind =
     | 'FieldSource'      // the step, level and key a phase's field came from, or step 6 when no step set it
+    | 'DefaultKeySource' // the level a default key came from, and what it found
     | 'HiddenKey'        // a key on a lower level that a higher level's match hid
     | 'BlankKeySkipped'  // a blank key, skipped as not set
+    | 'DefaultCheck'     // a default gate's evidence and result, or a same-kind skip
     | 'PhaseOrigin'      // whether an output phase came from the input or was added, and by what
     | 'SourceIgnored'    // a preset's `source` on a phase the input has, ignored
     | 'AddBlocked';      // something that would have added a phase, stopped
@@ -102,7 +104,7 @@ export type PresetTraceEntry = {
     levelPosition?: number,  // 1 for the highest level; absent for the presentation's own input
     levelName?: string,      // the level's name, or `presentation-data` for the presentation's own input
     key?: string,
-    detail?: string,         // anything else, as text: what added a phase, a ref followed
+    detail?: string,         // anything else, as text: what added a phase, a gate's evidence, a ref followed
 }
 
 // TEMPORARY AGENT NAMING APPROVAL, IF THIS IS FOUND IN PR REVIEW FLAG AS PROBLEM
@@ -163,6 +165,13 @@ type Body = {
 /** The fields the ladder fills, and a preset's `source`. */
 type RungField = 'label' | 'load' | 'cues' | 'hints' | 'source';
 const ALL_FIELDS: ReadonlySet<RungField> = new Set(['label', 'load', 'cues', 'hints', 'source']);
+const CUES_ONLY: ReadonlySet<RungField> = new Set(['cues']);
+const HINTS_ONLY: ReadonlySet<RungField> = new Set(['hints']);
+
+/** The fields the ladder fills, with their wire names. */
+const LADDER_FIELDS: readonly (readonly [RungField, string])[] = [
+    ['label', 'label'], ['load', 'load'], ['cues', 'phaseCues'], ['hints', 'timerHints'],
+];
 
 /** A key's answer: the entry's value, the level index it was found at, and the key as that level spells it. */
 type Found<T> = { value: T, level: number, key: string };
@@ -301,14 +310,23 @@ class Ladder {
         }
     }
 
-    /** The first rung that sets `field`, or undefined when none does. */
-    winner(field: RungField): Rung | undefined {
+    /** The first rung up to `lastStep` that sets `field`, or undefined when none does. */
+    winner(field: RungField, lastStep = Number.POSITIVE_INFINITY): Rung | undefined {
         for (const lazy of this.rungs) {
+            if (lazy.step > lastStep) break;
             if (!lazy.offers.has(field)) continue;
             const rung = lazy.get();
             if (rung !== undefined && rung.sets(field, this)) return rung;
         }
         return undefined;
+    }
+
+    /**
+     * The ladder fields the steps up to `lastStep` set, as the wire spells them. `minutes`, `source`,
+     * `start` and `end` are never among them.
+     */
+    setFields(lastStep: number): string[] {
+        return LADDER_FIELDS.filter(([field]) => this.winner(field, lastStep) !== undefined).map(([, name]) => name);
     }
 
     /**
@@ -330,7 +348,7 @@ class Ladder {
     }
 
     // TEMPORARY AGENT DECISION APPROVAL, IF THIS IS FOUND IN PR REVIEW FLAG AS PROBLEM
-    // A ref's warnings (RefNotFound, a ref's AmbiguousKeyMatch, ChainIgnored) wait until the phase is output, while a pr* key's warn as soon as the ladder looks it up, even for a phase it never adds, over writing every warning at lookup as the 1409 draft reducer does — the spec says a ref in a preset for a phase never output never warns, phasePresetRef included, and a phase key is needed to decide whether its phase is added; the C# reducer reads it the same way, and the edge is open with the map's owner (mtng-dotnet-mono#1402)
+    // A ref's warnings (RefNotFound, a ref's AmbiguousKeyMatch, ChainIgnored) wait until the phase is output, while a pr* key's and a default key's warn as soon as the ladder looks it up, even for a phase it never adds, over writing every warning at lookup as the 1409 draft reducer does — the spec says a ref in a preset for a phase never output never warns, phasePresetRef included (a default all-phases preset's too), and a phase key or a default key is needed to decide whether its phase is added; the C# reducer reads it the same way, and the edges are open with the map's owner (mtng-dotnet-mono#1402)
     /** Holds a ref's warning until the phase is known to be output. */
     defer(warning: PresetWarning): void {
         this.deferred.push(warning);
@@ -426,7 +444,11 @@ class ReductionRun {
     private readonly warnings: PresetWarning[] = [];
     private readonly warned = new Set<string>();
     private readonly traceEntries: PresetTraceEntry[] | undefined;
+    private readonly presetDefaults: DefaultHandling;
+    private readonly cueHintDefaults: DefaultHandling;
     private namedAllPhases: Found<AllPhasesPreset> | null | undefined;
+    private defaultAllPhases: DefaultFound<AllPhasesPreset> | null | undefined;
+    private quiet = 0;   // above 0, lookups write no warning and no trace
 
     // TEMPORARY AGENT DECISION APPROVAL, IF THIS IS FOUND IN PR REVIEW FLAG AS PROBLEM
     // A missing or malformed argument, level, library, entry or input phase reads as absent, an option outside its values as its default, a phase key outside intro, talk and qa passes through with step 1 alone, and an input phase keeps every member it came with but its refs, over throwing a TypeError and dropping a stray phase or member — "it never throws" and "every input phase is output", and the C# reducer makes the same calls for its nulls, enums and stray phase keys
@@ -439,6 +461,8 @@ class ReductionRun {
         this.levels = Array.isArray(levels) ? levels : [];
         this.keys = new PresetKeys(options?.keySpaceHandling === 'Trim', options?.keyCaseHandling === 'IgnoreCase');
         this.addsByLoad = options?.phaseAddHandling === 'SourceOrLoad';
+        this.presetDefaults = knownHandling(options?.presetDefaultHandling);
+        this.cueHintDefaults = knownHandling(options?.cueHintDefaultHandling);
         this.traceEntries = trace === true ? [] : undefined;
     }
 
@@ -508,7 +532,7 @@ class ReductionRun {
 
     /** Adds a trace entry when the call asked for one, with only the members it has. */
     trace(args: TraceArgs): void {
-        if (this.traceEntries === undefined) return;
+        if (this.traceEntries === undefined || this.quiet > 0) return;
         const entry: PresetTraceEntry = { kind: args.kind };
         if (args.phase !== undefined) entry.phase = args.phase;
         if (args.field !== undefined) entry.field = args.field;
@@ -544,9 +568,221 @@ class ReductionRun {
             ladder.add(2, ALL_FIELDS, () => this.namedAllPhasesRung(phase));
             ladder.add(3, ALL_FIELDS, () => this.namedPhasePresetRung(ladder));
             ladder.tryAdd(2, 3);
+            this.applyDefaultPresets(ladder);
         }
 
-        return ladder.exists ? ladder.output() : undefined;
+        if (!ladder.exists) return undefined;
+        if (LADDER.includes(phase)) this.applyDefaultSets(ladder);
+        return ladder.output();
+    }
+
+    /** Step 4, behind presetDefaultHandling: the default presets' rungs, and whether they add the phase. */
+    private applyDefaultPresets(ladder: Ladder): void {
+        if (this.checkGate(ladder, 4, 'PresetDefaultHandling', this.presetDefaults)) {
+            let rungs: Rung[] | undefined;
+            const defaults = () => (rungs ??= this.defaultPresetRungs(ladder));
+            ladder.add(4, ALL_FIELDS, () => defaults()[0]);
+            ladder.add(4, ALL_FIELDS, () => defaults()[1]);
+            ladder.tryAdd(4, 4);
+        } else if (this.tracing && !ladder.exists) {
+            this.traceBlockedAdd(ladder);
+        }
+    }
+
+    /** Step 5, behind cueHintDefaultHandling: the phase's default cue set and hint set, each a rung offering only its own field. */
+    private applyDefaultSets(ladder: Ladder): void {
+        if (!this.checkGate(ladder, 5, 'CueHintDefaultHandling', this.cueHintDefaults)) return;
+        const phase = ladder.phase;
+        ladder.add(5, CUES_ONLY, () => this.defaultSetRung(phase, 'cueSets', CUE_SETS, (set) => ({ phaseCues: set as PresentationPhaseCue[] })));
+        ladder.add(5, HINTS_ONLY, () => this.defaultSetRung(phase, 'hintSets', HINT_SETS, (set) => ({ timerHints: set as PresentationPhaseTimerHint[] })));
+    }
+
+    // TEMPORARY AGENT DECISION APPROVAL, IF THIS IS FOUND IN PR REVIEW FLAG AS PROBLEM
+    // A gate is a DefaultCheck with no field, level or key and the option, its evidence and its result in detail; a same-kind skip is a DefaultCheck on the skipped default key's field naming the named preset that skips it; and DefaultKeySource names the level that set a default key, with where the key resolved in detail, written for a key that gave way too — over the option's name in field, leaving the same-kind skip untraced, and writing DefaultKeySource only for the key that won — field holds a wire field everywhere else, the spec puts a gate's evidence in the trace, a default whose silence the trace can't explain is what the trace exists to answer, and the C# trace makes the same calls
+    private checkGate(ladder: Ladder, step: number, option: string, handling: DefaultHandling): boolean {
+        let applies = false;
+        let evidence = 'defaults are off';
+        if (handling === 'Always') {
+            applies = true;
+            evidence = ladder.exists ? 'the phase exists' : 'the phase does not exist yet, and a default may add it';
+        } else if (handling === 'IfPhaseExists') {
+            applies = ladder.exists;
+            evidence = ladder.exists ? 'the phase exists' : 'the phase does not exist';
+        } else if (handling === 'IfNothingSet' && !ladder.exists) {
+            evidence = 'the phase does not exist';
+        } else if (handling === 'IfNothingSet') {
+            const above = step - 1;
+            const set = ladder.setFields(above);
+            applies = set.length === 0;
+            evidence = applies
+                ? `the phase exists, and steps 1 to ${above} set none of label, load, phaseCues and timerHints`
+                : `steps 1 to ${above} set ${set.join(', ')}`;
+        }
+        this.trace({
+            kind: 'DefaultCheck', phase: ladder.phase, step,
+            detail: `${option} is ${handling}: ${evidence}; the defaults ${applies ? 'apply' : 'do not apply'}`,
+        });
+        return applies;
+    }
+
+    // TEMPORARY AGENT DECISION APPROVAL, IF THIS IS FOUND IN PR REVIEW FLAG AS PROBLEM
+    // When tracing, a phase that doesn't exist and whose default presets a gate stopped has them looked up with warnings and trace held back, to write the AddBlocked of the add the gate stopped, over writing no AddBlocked for a gated default, or one for every gated phase without looking — the ticket asks for an add a gate blocks, the spec says a default its gate stopped never warns, a call without a trace never looks, and the C# reducer makes the same call
+    private traceBlockedAdd(ladder: Ladder): void {
+        this.quiet++;
+        const rungs = this.defaultPresetRungs(ladder);
+        this.quiet--;
+        for (const rung of rungs) {
+            const field = rung.body.source === 'no-time' ? 'source' : rung.body.load != null && this.addsByLoad ? 'load' : undefined;
+            if (field !== undefined) {
+                this.trace({
+                    kind: 'AddBlocked', phase: ladder.phase, field, step: 4, level: rung.level, key: rung.key,
+                    detail: `PresetDefaultHandling is ${this.presetDefaults}`,
+                });
+                return;
+            }
+        }
+    }
+
+    /**
+     * Step 4's rungs: the default all-phases preset's body for the phase and one default phase preset,
+     * ordered by the level that named them, higher first, and the all-phases body first on one level. A
+     * named preset of the same kind skips each, the all-phases preset with its phasePresetRef.
+     */
+    private defaultPresetRungs(ladder: Ladder): Rung[] {
+        const phase = ladder.phase;
+        const rungs: { namedAt: number, rung: Rung }[] = [];
+        let all: DefaultFound<AllPhasesPreset> | undefined;
+        let allBody: Body | undefined;
+
+        const namedAll = ladder.rungAt(2);
+        if (namedAll !== undefined) {
+            this.traceSkip((keys) => keys.phasePresets?.all, phase, ALL_PHASES_DEFAULT, namedAll, `skipped: the named all-phases preset has a body for ${phase}`);
+        } else {
+            all = this.defaultAllPhasesPreset();
+            allBody = all === undefined ? undefined : bodyFor(all.found.value, phase);
+            if (all !== undefined && allBody !== undefined) {
+                rungs.push({ namedAt: all.namedAt, rung: new Rung(4, allBody, all.found.level, all.found.key, ALL_PHASES_DEFAULT) });
+            }
+        }
+
+        const namedPhase = ladder.rungAt(3);
+        if (namedPhase !== undefined) {
+            this.traceSkip((keys) => keys.phasePresets?.[phase], phase, phaseDefault(phase), namedPhase, `skipped: a named ${presetNoun(phase)} applies`);
+        } else {
+            const chosen = this.defaultPhasePreset(ladder, all, allBody);
+            if (chosen !== undefined) rungs.push(chosen);
+        }
+
+        return rungs.sort((a, b) => a.namedAt - b.namedAt).map((entry) => entry.rung);
+    }
+
+    /** The default all-phases preset: the first key a level sets that finds one, looked up once. */
+    private defaultAllPhasesPreset(): DefaultFound<AllPhasesPreset> | undefined {
+        if (this.defaultAllPhases !== undefined) return this.defaultAllPhases ?? undefined;
+        const slot = this.defaultSlot<AllPhasesPreset>(
+            undefined, ALL_PHASES_DEFAULT, 4, (keys) => keys.phasePresets?.all, (library) => library?.phasePresets?.all, 'all-phases preset',
+        );
+        if (this.quiet === 0) this.defaultAllPhases = slot ?? null;
+        return slot;
+    }
+
+    // TEMPORARY AGENT DECISION APPROVAL, IF THIS IS FOUND IN PR REVIEW FLAG AS PROBLEM
+    // Step 4 picks its phase preset level by level — a level's defaultKeys.phasePresets.<phase>, then, on the level that named the default all-phases preset, its phasePresetRef — and stops at the first that finds a preset, over resolving defaultKeys.phasePresets.<phase> across every level before comparing levels, as the 1409 draft reducer does — the output is the same, a lower level's key the choice never reaches isn't needed, so the spec's "warns only when the ladder needs its answer" keeps it quiet; the C# reducer reads it the same way, and the edge is open with the map's owner (mtng-dotnet-mono#1402)
+    private defaultPhasePreset(ladder: Ladder, all: DefaultFound<AllPhasesPreset> | undefined, allBody: Body | undefined): { namedAt: number, rung: Rung } | undefined {
+        const phase = ladder.phase;
+        const field = phaseDefault(phase);
+        const keyOf: KeyOf = (keys) => keys.phasePresets?.[phase];
+        const select = (library: PhaseLibrary) => library?.phasePresets?.[phase];
+        for (let level = 0; level < this.levels.length; level++) {
+            let found = this.defaultKeyAt<Body>(level, phase, field, 4, keyOf, select, presetNoun(phase));
+            let namedBy = field;
+            if (found === undefined && all !== undefined && level === all.namedAt && allBody?.phasePresetRef != null) {
+                found = this.lookupKey<Body>(
+                    allBody.phasePresetRef,
+                    {
+                        phase, field: 'phasePresetRef', step: 4, carrierLevel: all.found.level, carrierKey: all.found.key,
+                        missing: 'RefNotFound', noun: presetNoun(phase),
+                    },
+                    select,
+                    ladder,
+                );
+                namedBy = 'phasePresetRef';
+            }
+            if (found !== undefined) {
+                this.traceHiddenDefaults(phase, field, 4, keyOf, level);
+                return { namedAt: level, rung: this.phasePresetRung(ladder, 4, found, namedBy) };
+            }
+        }
+        return undefined;
+    }
+
+    /** Step 5's rung for one set family: the phase's default set, from the first level whose key finds one. */
+    private defaultSetRung(phase: Phase, family: 'cueSets' | 'hintSets', sets: SetFamily, body: (set: unknown[]) => Body): Rung | undefined {
+        const field = `defaultKeys.${family}.${phase}`;
+        const slot = this.defaultSlot<unknown[]>(phase, field, 5, (keys) => keys[family]?.[phase], sets.select, sets.noun);
+        return slot === undefined ? undefined : new Rung(5, body(slot.found.value), slot.found.level, slot.found.key, field);
+    }
+
+    /**
+     * A default key: the first level that sets one that finds something, the key looked up across every
+     * level. A blank key, or one that finds nothing, gives way to the next level's.
+     */
+    private defaultSlot<T>(
+        phase: Phase | undefined, field: string, step: number, keyOf: KeyOf, select: (library: PhaseLibrary) => unknown, noun: string,
+    ): DefaultFound<T> | undefined {
+        for (let level = 0; level < this.levels.length; level++) {
+            const found = this.defaultKeyAt<T>(level, phase, field, step, keyOf, select, noun);
+            if (found !== undefined) {
+                this.traceHiddenDefaults(phase, field, step, keyOf, level);
+                return { found, namedAt: level };
+            }
+        }
+        return undefined;
+    }
+
+    /** The default key one level sets, looked up across every level; undefined when it sets none, sets a blank one, or the key finds nothing. */
+    private defaultKeyAt<T>(
+        level: number, phase: Phase | undefined, field: string, step: number, keyOf: KeyOf, select: (library: PhaseLibrary) => unknown, noun: string,
+    ): Found<T> | undefined {
+        const key = this.defaultKeyOf(level, keyOf);
+        const found = this.lookupKey<T>(key, { phase, field, step, carrierLevel: level, missing: 'KeyNotFound', noun }, select, undefined);
+        if (isKey(key) && !isBlankKey(key)) {
+            this.trace({
+                kind: 'DefaultKeySource', phase, field, step, level, key,
+                detail: found === undefined ? "finds nothing; the next level's default applies" : `finds ${this.describe(found.level, found.key)}`,
+            });
+        }
+        return found;
+    }
+
+    /** Traces a same-kind skip, when some level sets the default key it skips. */
+    private traceSkip(keyOf: KeyOf, phase: Phase, field: string, named: Rung, detail: string): void {
+        if (!this.tracing) return;
+        for (let level = 0; level < this.levels.length; level++) {
+            const key = this.defaultKeyOf(level, keyOf);
+            if (isKey(key) && !isBlankKey(key)) {
+                this.trace({ kind: 'DefaultCheck', phase, field, step: 4, level: named.level, key: named.key, detail });
+                return;
+            }
+        }
+    }
+
+    private traceHiddenDefaults(phase: Phase | undefined, field: string, step: number, keyOf: KeyOf, winner: number): void {
+        if (!this.tracing) return;
+        for (let level = winner + 1; level < this.levels.length; level++) {
+            const key = this.defaultKeyOf(level, keyOf);
+            if (isKey(key) && !isBlankKey(key)) {
+                this.trace({ kind: 'HiddenKey', phase, field, step, level, key, detail: `hidden by level ${winner + 1}` });
+            }
+        }
+    }
+
+    /** The default key `keyOf` reads from one level's `defaultKeys`. */
+    private defaultKeyOf(level: number, keyOf: KeyOf): unknown {
+        const at = this.levels[level];
+        const library = isRecord(at) ? at.library : undefined;
+        const keys = isRecord(library) ? library.defaultKeys : undefined;
+        return isRecord(keys) ? keyOf(keys as DefaultKeys) : undefined;
     }
 
     /** Step 2: the named all-phases preset's own body for the phase. */
@@ -561,8 +797,8 @@ class ReductionRun {
         }
 
         const found = this.namedAllPhases;
-        const body: unknown = found === null ? undefined : (found.value as Record<string, unknown>)[phase];
-        return found !== null && isRecord(body) ? new Rung(2, body, found.level, found.key, undefined) : undefined;
+        const body = found === null ? undefined : bodyFor(found.value, phase);
+        return found !== null && body !== undefined ? new Rung(2, body, found.level, found.key, undefined) : undefined;
     }
 
     /**
@@ -616,6 +852,7 @@ class ReductionRun {
     // TEMPORARY AGENT DECISION APPROVAL, IF THIS IS FOUND IN PR REVIEW FLAG AS PROBLEM
     // A warning's text leaves out prId, over leading with it — the spec's text may quote keys but never a field's value, prId is a field's value, the caller holds the id it reduced, and the C# reducer's text leaves it out too
     private warn(kind: PresetWarningKind, phase: Phase | undefined, key: string, text: string, deferTo: Ladder | undefined): void {
+        if (this.quiet > 0) return;
         const warning: PresetWarning = phase === undefined ? { kind, key, text } : { kind, phase, key, text };
         if (deferTo !== undefined) deferTo.defer(warning);
         else this.report(warning);
@@ -644,6 +881,29 @@ class ReductionRun {
         return isRecord(at) && isKey(at.name) ? at.name : undefined;
     }
 }
+
+type DefaultKeys = NonNullable<PhaseLibrary['defaultKeys']>;
+
+/** Reads one default key from a level's `defaultKeys`. */
+type KeyOf = (keys: DefaultKeys) => unknown;
+
+/** A default key's answer, and the level that named it. */
+type DefaultFound<T> = { found: Found<T>, namedAt: number };
+
+const ALL_PHASES_DEFAULT = 'defaultKeys.phasePresets.all';
+
+const phaseDefault = (phase: Phase) => `defaultKeys.phasePresets.${phase}`;
+
+const DEFAULT_HANDLINGS: readonly string[] = ['Always', 'IfPhaseExists', 'IfNothingSet', 'Never'];
+
+const knownHandling = (value: unknown): DefaultHandling =>
+    (typeof value === 'string' && DEFAULT_HANDLINGS.includes(value) ? value as DefaultHandling : 'Always');
+
+/** An all-phases preset's body for one phase, when it has one. */
+const bodyFor = (preset: unknown, phase: Phase): Body | undefined => {
+    const body = isRecord(preset) ? preset[phase] : undefined;
+    return isRecord(body) ? body as Body : undefined;
+};
 
 const PRESENTATION_KEYS: Record<Phase, 'prIntroPreset' | 'prTalkPreset' | 'prQaPreset'> = {
     intro: 'prIntroPreset',
