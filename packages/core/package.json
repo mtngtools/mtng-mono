@@ -20,7 +20,7 @@
     "build": "vite build",
     "dev": "vite build --watch",
     "clean": "rimraf dist",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc -p tests",
     "lint": "oxlint src",
     "test": "vitest run",
     "test:verbose": "vitest run --reporter=verbose",
@@ -28,7 +28,7 @@
     "test:min": "vitest run --reporter=dot",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
-    "test:typecheck": "tsc --noEmit --skipLibCheck tests/**/*.ts"
+    "test:typecheck": "tsc -p tests"
   },
   "keywords": [
     "utils",
