@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
-import { reducePresets, type PhaseLevel, type PresentationPhaseCue, type PresetReducerOptions, type PresetReductionInput } from '../../../src/index';
-import { WARN, concrete, expectWarnings, input, level, phaseOf, reduce, talkInput, talkPresets } from './helpers';
+import { reducePresets, type PhaseLevel, type PhasePreset, type PresentationPhaseCue, type PresetReducerOptions, type PresetReductionInput } from '../../../src/index';
+import {
+    PROTECT_QA, REMAINING, TIMES_UP, WARN, concrete, expectWarnings, input, level, phaseOf, reduce, reduceWith, talkInput, talkPresets, traceOf,
+} from './helpers';
 
 // reducePresets is pure, sync and total: a value missing or malformed where the types promise one reads
 // as absent, an option outside its values behaves as its default, it logs nothing, and its result keeps
@@ -10,6 +12,17 @@ import { WARN, concrete, expectWarnings, input, level, phaseOf, reduce, talkInpu
 const untyped = <T>(value: unknown): T => value as T;
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null;
+
+// Each ladder field and values of it the types don't allow, beside a rung's well-formed fields and a
+// lower rung's, so a malformed field shows the lower rung's value and its well-formed siblings stand.
+const MALFORMED: [field: 'label' | 'load' | 'phaseCues' | 'timerHints', bad: unknown[]][] = [
+    ['label', [5, true, {}, ['Talk']]],
+    ['load', ['later', 'Next', 3, {}]],
+    ['phaseCues', [TIMES_UP, 'warn', 5]],
+    ['timerHints', [PROTECT_QA, 'remaining', 5]],
+];
+const ABOVE: PhasePreset = { label: 'Above', load: 'next', phaseCues: [TIMES_UP], timerHints: [PROTECT_QA] };
+const BELOW: PhasePreset = { label: 'Below', load: 'auto', phaseCues: [WARN], timerHints: [REMAINING] };
 
 describe('preset reduction: totality', () => {
     it('missing or malformed arguments reduce to no phases', () => {
@@ -85,6 +98,82 @@ describe('preset reduction: totality', () => {
 
         expect(phaseOf(reduction, 'talk').label).toBe('Default');
         expectWarnings(reduction, ['KeyNotFound', 'talk', 'long-talk']);
+    });
+
+    it('a malformed ladder field on the input phase reads as absent, and the rest of the phase stands', () => {
+        for (const [field, bads] of MALFORMED) {
+            for (const bad of bads) {
+                const reduction = reduce(
+                    input({ talk: concrete(30, untyped({ ...ABOVE, [field]: bad })) }, { prTalkPreset: 'long-talk' }),
+                    level(talkPresets({ 'long-talk': BELOW })),
+                );
+
+                expect(phaseOf(reduction, 'talk'), `${field}: ${JSON.stringify(bad)}`)
+                    .toStrictEqual({ source: 'concrete', minutes: 30, ...ABOVE, [field]: BELOW[field] });
+                expectWarnings(reduction);
+            }
+        }
+    });
+
+    it('a malformed ladder field in a preset body reads as absent, and the rest of the body stands', () => {
+        for (const [field, bads] of MALFORMED) {
+            for (const bad of bads) {
+                const malformed = untyped<PhasePreset>({ ...ABOVE, [field]: bad });
+                const inAllPhasesBody = reduce(
+                    talkInput({ prPhasesPreset: 'workshop', prTalkPreset: 'long-talk' }),
+                    level({ phasePresets: { all: { workshop: { talk: malformed } }, talk: { 'long-talk': BELOW } } }),
+                );
+                const inPhasePreset = reduce(
+                    talkInput({ prTalkPreset: 'long-talk' }),
+                    level({
+                        defaultKeys: { phasePresets: { all: 'standard' } },
+                        phasePresets: { all: { standard: { talk: BELOW } }, talk: { 'long-talk': malformed } },
+                    }),
+                );
+
+                for (const reduction of [inAllPhasesBody, inPhasePreset]) {
+                    expect(phaseOf(reduction, 'talk'), `${field}: ${JSON.stringify(bad)}`)
+                        .toStrictEqual({ source: 'concrete', minutes: 30, ...ABOVE, [field]: BELOW[field] });
+                    expectWarnings(reduction);
+                }
+            }
+        }
+    });
+
+    it('malformed phaseCues or timerHints give way to the ref beside them', () => {
+        const talk = phaseOf(reduce(
+            input({ talk: concrete(30, untyped({ phaseCues: 'oops', cuesRef: 'talk-standard', timerHints: {}, timerHintsRef: 'talk-hints' })) }),
+            level({ cueSets: { 'talk-standard': [WARN] }, hintSets: { 'talk-hints': [REMAINING] } }),
+        ), 'talk');
+
+        expect(talk).toStrictEqual({ source: 'concrete', minutes: 30, phaseCues: [WARN], timerHints: [REMAINING] });
+    });
+
+    it('a malformed load adds no phase, and no AddBlocked records one', () => {
+        for (const [load, adds] of [['next', true], ['later', false]] as const) {
+            const presets = { intro: { 'intro-preset': untyped<PhasePreset>({ load }) } };
+            const named = talkInput({ prIntroPreset: 'intro-preset' });
+            const gated = level({ defaultKeys: { phasePresets: { intro: 'intro-preset' } }, phasePresets: presets });
+
+            const byLoad = reducePresets(named, [level({ phasePresets: presets })], { phaseAddHandling: 'SourceOrLoad' });
+            const sourceOnly = reducePresets(named, [level({ phasePresets: presets })], undefined, true);
+            const gateStopped = reducePresets(talkInput(), [gated], { presetDefaultHandling: 'Never', phaseAddHandling: 'SourceOrLoad' }, true);
+
+            expect(Object.keys(byLoad.timing.phases), `load ${load}`).toStrictEqual(adds ? ['intro', 'talk'] : ['talk']);
+            expect(traceOf(sourceOnly, 'AddBlocked').length, `load ${load}, SourceOnly`).toBe(adds ? 1 : 0);
+            expect(traceOf(gateStopped, 'AddBlocked').length, `load ${load}, gate stopped`).toBe(adds ? 1 : 0);
+        }
+    });
+
+    it('a malformed ladder field is not set, so IfNothingSet lets the defaults apply', () => {
+        const reduction = reduceWith(
+            input({ talk: concrete(30, untyped({ label: 5, load: 'later', phaseCues: 'oops', timerHints: {} })) }),
+            { presetDefaultHandling: 'IfNothingSet' },
+            false,
+            level({ defaultKeys: { phasePresets: { talk: 'default-talk' } }, phasePresets: { talk: { 'default-talk': { label: 'Default' } } } }),
+        );
+
+        expect(phaseOf(reduction, 'talk')).toStrictEqual({ source: 'concrete', minutes: 30, label: 'Default' });
     });
 
     it('an input phase loses every member that names something to look up', () => {

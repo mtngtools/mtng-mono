@@ -187,27 +187,47 @@ const ALL_PHASES_PRESETS: Shelf = { select: (library) => library?.phasePresets?.
 
 const isKey = (value: unknown): value is string => typeof value === 'string';
 
+/** PhaseLoad's values, as a record so the type and this list can't drift apart. */
+const PHASE_LOADS: Record<PhaseLoad, true> = { 'auto': true, 'auto-paused': true, 'clear': true, 'ignore': true, 'next': true };
+const isPhaseLoad = (value: unknown): value is PhaseLoad => typeof value === 'string' && Object.hasOwn(PHASE_LOADS, value);
+
+/**
+ * A body's ladder fields as the spec types them: a label that isn't a string, a load outside PhaseLoad,
+ * and phaseCues or timerHints that aren't arrays read as absent. The body's other members stand.
+ */
+const wellFormed = ({ label, load, phaseCues, timerHints, ...rest }: Body): Body => {
+    const out: Body = rest;
+    if (typeof label === 'string') out.label = label;
+    if (isPhaseLoad(load)) out.load = load;
+    if (Array.isArray(phaseCues)) out.phaseCues = phaseCues;
+    if (Array.isArray(timerHints)) out.timerHints = timerHints;
+    return out;
+};
+
 /**
  * One answer on a phase's ladder: a body at a step, with the level and key it was found at. A cue or
  * hint source is resolved once, on first ask, so a ref is looked up (and warns) only when a walk needs
  * this rung's answer for that field.
  */
 class Rung {
+    readonly body: Body;
     private cuesPick: SetPick | null | undefined;
     private hintsPick: SetPick | null | undefined;
 
     constructor(
         readonly step: number,
-        readonly body: Body,
+        body: Body,
         readonly level: number | undefined,   // undefined for the presentation's own input
         readonly key: string | undefined,
         readonly namedBy: string | undefined, // the field that named the body when it wasn't the obvious one
-    ) {}
+    ) {
+        this.body = wellFormed(body);
+    }
 
     sets(field: RungField, ladder: Ladder): boolean {
         switch (field) {
-            case 'label': return this.body.label != null;
-            case 'load': return this.body.load != null;
+            case 'label': return this.body.label !== undefined;
+            case 'load': return this.body.load !== undefined;
             case 'cues': return this.cues(ladder) !== undefined;
             case 'hints': return this.hints(ladder) !== undefined;
             default: return false;
@@ -284,10 +304,10 @@ class Ladder {
             if (rung.body.source === 'no-time') {
                 this.addedBy = rung;
                 this.addedByField = 'source';
-            } else if (rung.body.load != null && this.run.addsByLoad) {
+            } else if (rung.body.load !== undefined && this.run.addsByLoad) {
                 this.addedBy = rung;
                 this.addedByField = 'load';
-            } else if (rung.body.load != null) {
+            } else if (rung.body.load !== undefined) {
                 this.run.trace({
                     kind: 'AddBlocked', phase: this.phase, field: 'load', step: rung.step, level: rung.level,
                     input: rung.level === undefined, key: rung.key, detail: 'PhaseAddHandling is SourceOnly',
@@ -319,8 +339,8 @@ class Ladder {
      * A rung's cue or hint array: inline beats ref on one rung, with no note; a blank ref, or one that
      * finds nothing, leaves the rung without an answer.
      */
-    pickSet(rung: Rung, inline: unknown, reference: unknown, refField: string, family: Shelf): SetPick | undefined {
-        if (inline != null) return { value: inline as unknown[] };
+    pickSet(rung: Rung, inline: unknown[] | undefined, reference: unknown, refField: string, family: Shelf): SetPick | undefined {
+        if (inline !== undefined) return { value: inline };
         const found = this.run.lookupKey<unknown[]>(
             reference,
             {
@@ -617,7 +637,7 @@ class ReductionRun {
         this.quiet--;
         for (const rung of rungs) {
             if (rung === undefined) continue;
-            const field = rung.body.source === 'no-time' ? 'source' : rung.body.load != null && this.addsByLoad ? 'load' : undefined;
+            const field = rung.body.source === 'no-time' ? 'source' : rung.body.load !== undefined && this.addsByLoad ? 'load' : undefined;
             if (field !== undefined) {
                 this.trace({
                     kind: 'AddBlocked', phase: ladder.phase, field, step: 4, level: rung.level, key: rung.key,
