@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
-import { reducePresets, type PhaseLevel, type PhasePreset, type PresentationPhaseCue, type PresetReducerOptions, type PresetReductionInput } from '../../../src/index';
+import {
+    reducePresets, type PhaseLevel, type PhasePreset, type PresentationPhaseCue, type PresetReducerOptions, type PresetReductionInput, type PresetWarningKind,
+} from '../../../src/index';
 import {
     PROTECT_QA, REMAINING, TIMES_UP, WARN, concrete, expectWarnings, input, level, phaseOf, reduce, reduceWith, talkInput, talkPresets, traceOf,
 } from './helpers';
@@ -12,6 +14,8 @@ import {
 const untyped = <T>(value: unknown): T => value as T;
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null;
+
+type Warning = [PresetWarningKind, 'talk' | undefined, string];
 
 // Each ladder field and values of it the types don't allow, beside a rung's well-formed fields and a
 // lower rung's, so a malformed field shows the lower rung's value and its well-formed siblings stand.
@@ -40,27 +44,75 @@ describe('preset reduction: totality', () => {
     });
 
     it('missing or malformed levels, libraries, entries and phases read as absent', () => {
-        const reduction = reducePresets(
-            untyped<PresetReductionInput>({
-                prId: 'pr-1',
-                prPhasesCalculated: { phases: { intro: null, talk: concrete(30, { cuesRef: 'talk-standard' }), qa: 'qa' } },
-                prPhasesPreset: 'workshop',
-                prTalkPreset: 'long-talk',
-            }),
-            untyped<PhaseLevel[]>([
-                null,
-                'level',
-                { name: 7, library: null },
-                { library: { phasePresets: null, cueSets: 'sets' } },
-                { library: { phasePresets: { all: { workshop: null }, talk: { 'long-talk': null } }, cueSets: { 'talk-standard': null } } },
-                { library: { phasePresets: { all: { workshop: 'workshop' }, talk: { 'long-talk': 5 } } } },
-                level({ cueSets: { 'talk-standard': [WARN] } }),
-            ]),
-            undefined,
-            true,
+        for (const bad of [null, 'qa', []]) {
+            const reduction = reducePresets(
+                untyped<PresetReductionInput>({
+                    prId: 'pr-1',
+                    prPhasesCalculated: { phases: { intro: bad, talk: concrete(30, { cuesRef: 'talk-standard' }), qa: bad } },
+                    prPhasesPreset: 'workshop',
+                    prTalkPreset: 'long-talk',
+                }),
+                untyped<PhaseLevel[]>([
+                    null,
+                    'level',
+                    { name: 7, library: null },
+                    { library: { phasePresets: null, cueSets: 'sets' } },
+                    { library: { phasePresets: { all: { workshop: null }, talk: { 'long-talk': null } }, cueSets: { 'talk-standard': null } } },
+                    { library: { phasePresets: { all: { workshop: 'workshop' }, talk: { 'long-talk': 5 } } } },
+                    level({ cueSets: { 'talk-standard': [WARN] } }),
+                ]),
+                undefined,
+                true,
+            );
+
+            expect(reduction.timing.phases, `phases ${JSON.stringify(bad)}`).toStrictEqual({ talk: { source: 'concrete', minutes: 30, phaseCues: [WARN] } });
+        }
+    });
+
+    it('an input phase that is an array reads as absent, so no default fills it', () => {
+        const reduction = reduce(
+            input(untyped({ talk: [] })),
+            level({ defaultKeys: { cueSets: { talk: 'talk-standard' } }, cueSets: { 'talk-standard': [WARN] } }),
         );
 
-        expect(reduction.timing.phases).toStrictEqual({ talk: { source: 'concrete', minutes: 30, phaseCues: [WARN] } });
+        expect(reduction.timing.phases).toStrictEqual({});
+    });
+
+    it('an entry container that is an array reads as absent, so an index never names an entry', () => {
+        const reduction = reduce(
+            input({ talk: concrete(30, { cuesRef: '0' }) }, { prPhasesPreset: '0', prTalkPreset: '0' }),
+            level(untyped({ phasePresets: { all: [{ talk: { load: 'next' } }], talk: [{ label: 'Index' }] }, cueSets: [[TIMES_UP]] })),
+            level({ phasePresets: { talk: { '0': { label: 'Real' } } }, cueSets: { '0': [WARN] } }, 'room-data'),
+        );
+
+        expect(phaseOf(reduction, 'talk')).toStrictEqual({ source: 'concrete', minutes: 30, label: 'Real', phaseCues: [WARN] });
+        expectWarnings(reduction, ['KeyNotFound', undefined, '0']);
+    });
+
+    it('an array where the input has an object reads as absent, even one that carries the members', () => {
+        const asArray = (members: object): unknown => Object.assign([], members);
+        // The library answers both a ref and a default key, so a level or library read as present shows in
+        // the cues or in the warnings.
+        const library = { defaultKeys: { cueSets: { talk: 'talk-standard' } }, cueSets: { 'talk-standard': [WARN] } };
+        const talk = concrete();
+        const byRef = concrete(30, { cuesRef: 'talk-standard' });
+        const cued = { phases: { talk: { ...talk, phaseCues: [WARN] } } };
+        const bare = { phases: { talk } };
+        const refMissing: Warning = ['RefNotFound', 'talk', 'talk-standard'];
+        const cases: [string, unknown, unknown, unknown, Warning[]][] = [
+            ['an object', { phases: { talk: byRef } }, [level(library)], cued, []],
+            ['prPhasesCalculated', asArray({ phases: { talk }, resolverNotes: ['calculated'] }), [level(library)], { phases: {} }, []],
+            ['phases', { phases: asArray({ talk }) }, [level(library)], { phases: {} }, []],
+            ['a level', { phases: { talk: byRef } }, [asArray(level(library))], bare, [refMissing]],
+            ['a library', { phases: { talk: byRef } }, [{ library: asArray(library) }], bare, [refMissing]],
+            ['defaultKeys', { phases: { talk } }, [level(untyped({ ...library, defaultKeys: asArray(library.defaultKeys) }))], bare, []],
+        ];
+
+        for (const [shape, calculated, levels, timing, warnings] of cases) {
+            const reduction = reducePresets(untyped({ prId: 'pr-1', prPhasesCalculated: calculated }), untyped(levels));
+            expect(reduction.timing, shape).toStrictEqual(timing);
+            expectWarnings(reduction, ...warnings);
+        }
     });
 
     it('an option outside its values behaves as its default, each on its own', () => {

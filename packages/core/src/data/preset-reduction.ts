@@ -182,8 +182,7 @@ type SetPick = { value: unknown[], refField?: string, setLevel?: number, setKey?
 type Shelf = { select: (library: PhaseLibrary) => unknown, accepts: (value: unknown) => boolean, noun: string };
 const CUE_SETS: Shelf = { select: (library) => library?.cueSets, accepts: Array.isArray, noun: 'cue set' };
 const HINT_SETS: Shelf = { select: (library) => library?.hintSets, accepts: Array.isArray, noun: 'hint set' };
-const isPreset = (value: unknown): value is Record<string, unknown> => isRecord(value) && !Array.isArray(value);
-const ALL_PHASES_PRESETS: Shelf = { select: (library) => library?.phasePresets?.all, accepts: isPreset, noun: 'all-phases preset' };
+const ALL_PHASES_PRESETS: Shelf = { select: (library) => library?.phasePresets?.all, accepts: isRecord, noun: 'all-phases preset' };
 
 const isKey = (value: unknown): value is string => typeof value === 'string';
 
@@ -927,12 +926,12 @@ const knownHandling = (value: unknown): DefaultHandling =>
 
 /** An all-phases preset's body for one phase, when it has one. */
 const bodyFor = (preset: unknown, phase: Phase): Body | undefined => {
-    const body = isPreset(preset) ? preset[phase] : undefined;
-    return isPreset(body) ? body as Body : undefined;
+    const body = isRecord(preset) ? preset[phase] : undefined;
+    return isRecord(body) ? body as Body : undefined;
 };
 
 const phasePresetShelf = (phase: Phase): Shelf =>
-    ({ select: (library) => library?.phasePresets?.[phase], accepts: isPreset, noun: presetNoun(phase) });
+    ({ select: (library) => library?.phasePresets?.[phase], accepts: isRecord, noun: presetNoun(phase) });
 
 /** An input phase's members the spec names: its timing and the ladder's fields. */
 const PHASE_MEMBERS: readonly string[] = ['source', 'minutes', 'start', 'end', 'label', 'load', 'phaseCues', 'timerHints'];

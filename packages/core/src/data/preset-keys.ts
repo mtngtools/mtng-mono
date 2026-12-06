@@ -27,8 +27,9 @@ function trimAscii(key: string): string {
 // Without the `i` flag, [A-Z] is the 26 ASCII capitals and nothing else.
 const foldAscii = (key: string) => key.replace(/[A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 0x20));
 
+/** A keyed object, never an array: an array where the input has an object reads as absent. */
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
-    typeof value === 'object' && value !== null;
+    typeof value === 'object' && value !== null && !Array.isArray(value);
 
 /** Matching under `KeyCaseHandling` and `KeySpaceHandling`. */
 export class PresetKeys {
