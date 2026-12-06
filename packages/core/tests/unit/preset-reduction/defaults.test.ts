@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { AllPhasesPresetPhase, PhasePreset, PresentationPhaseCue } from '../../../src/index';
+import type { AllPhasesPresetPhase, PhaseLibrary, PhasePreset, PresentationPhaseCue } from '../../../src/index';
 import { PROTECT_QA, REMAINING, WARN, concrete, expectWarnings, input, level, phaseOf, reduce, reduceWith, talkInput } from './helpers';
 
 // The default half of the ladder: step 4's default presets, level first, and step 5's default cue and
@@ -298,6 +298,59 @@ describe('preset reduction: defaults', () => {
         );
 
         expect(phaseOf(reduction, 'talk').label).toBe('Long talk');
+        expectWarnings(reduction);
+    });
+
+    const WORKSHOP_TALK: AllPhasesPresetPhase = { label: 'Workshop', load: 'auto', phaseCues: [], timerHints: [] };
+
+    it.each<[string, PhaseLibrary]>([
+        ['its key', { defaultKeys: { phasePresets: { all: 'workshop', talk: 'gone' } }, phasePresets: { all: { workshop: { talk: WORKSHOP_TALK } } } }],
+        ["the all-phases preset's phasePresetRef", {
+            defaultKeys: { phasePresets: { all: 'workshop' } },
+            phasePresets: { all: { workshop: { talk: { ...WORKSHOP_TALK, phasePresetRef: 'gone' } } } },
+        }],
+        ['a chain on it', {
+            defaultKeys: { phasePresets: { all: 'workshop', talk: 'long-talk' } },
+            phasePresets: {
+                all: { workshop: { talk: WORKSHOP_TALK } },
+                talk: { 'long-talk': chained({ label: 'Long talk', phasePresetRef: 'short-talk' }), 'short-talk': { load: 'next' } },
+            },
+        }],
+    ])('step 4 never looks up the default phase preset (%s) when the all-phases body ahead of it sets every field', (_, library) => {
+        const reduction = reduce(talkInput(), level(library));
+
+        expect(phaseOf(reduction, 'talk')).toStrictEqual({ source: 'concrete', minutes: 30, ...WORKSHOP_TALK });
+        expectWarnings(reduction);
+    });
+
+    it('a field the all-phases body leaves unset reaches the default phase preset, whose key warns', () => {
+        const reduction = reduce(talkInput(), level({
+            defaultKeys: { phasePresets: { all: 'workshop', talk: 'gone' } },
+            phasePresets: { all: { workshop: { talk: { label: 'Workshop' } } } },
+        }));
+
+        expect(phaseOf(reduction, 'talk')).toStrictEqual({ source: 'concrete', minutes: 30, label: 'Workshop' });
+        expectWarnings(reduction, ['KeyNotFound', 'talk', 'gone']);
+    });
+
+    it("a higher level's default phase key is looked up to order step 4, though the all-phases body sets every field", () => {
+        const reduction = reduce(
+            talkInput(),
+            level({ defaultKeys: { phasePresets: { talk: 'gone' } } }),
+            level({ defaultKeys: { phasePresets: { all: 'workshop' } }, phasePresets: { all: { workshop: { talk: WORKSHOP_TALK } } } }, 'meeting-data'),
+        );
+
+        expect(phaseOf(reduction, 'talk')).toStrictEqual({ source: 'concrete', minutes: 30, ...WORKSHOP_TALK });
+        expectWarnings(reduction, ['KeyNotFound', 'talk', 'gone']);
+    });
+
+    it('a phase the default all-phases body adds never looks up the default phase preset behind it', () => {
+        const reduction = reduce(talkInput(), level({
+            defaultKeys: { phasePresets: { all: 'workshop', qa: 'gone' } },
+            phasePresets: { all: { workshop: { qa: { source: 'no-time', ...WORKSHOP_TALK } } } },
+        }));
+
+        expect(phaseOf(reduction, 'qa')).toStrictEqual({ source: 'no-time', ...WORKSHOP_TALK });
         expectWarnings(reduction);
     });
 

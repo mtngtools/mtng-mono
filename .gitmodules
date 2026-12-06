@@ -1,5 +1,3 @@
-# TEMPORARY AGENT NAMING APPROVAL, IF THIS IS FOUND IN PR REVIEW FLAG AS PROBLEM
-# The submodule's path, sub/mtng-wire-schemas, over another name under sub/ such as sub/wire-schemas — it is the repo's own name, and the path mtng-dotnet-mono gives the same submodule, so a script that serves both repos finds the set in one place
 [submodule "sub/mtng-wire-schemas"]
 	path = sub/mtng-wire-schemas
 	url = https://github.com/mtngtools/mtng-wire-schemas.git

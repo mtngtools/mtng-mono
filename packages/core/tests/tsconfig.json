@@ -1,6 +1,4 @@
 {
-  // TEMPORARY AGENT DECISION APPROVAL, IF THIS IS FOUND IN PR REVIEW FLAG AS PROBLEM
-  // The tests get their own tsconfig, checked by the package's typecheck script after src and by test:typecheck, both passing the project rather than file names, so the tests are checked strict under the package's options, over leaving them to vitest, which strips types without checking them, or widening the package tsconfig's rootDir, which would move the built .d.ts files — a test that compiles only under esbuild can assert on a shape the types don't have
   "extends": "../tsconfig.json",
   "compilerOptions": {
     "noEmit": true,

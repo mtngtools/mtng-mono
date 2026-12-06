@@ -3,11 +3,13 @@ import { reducePresets, type PhaseLevel, type PresentationPhaseCue, type PresetR
 import { WARN, concrete, expectWarnings, input, level, phaseOf, reduce, talkInput, talkPresets } from './helpers';
 
 // reducePresets is pure, sync and total: a value missing or malformed where the types promise one reads
-// as absent, an option outside its values behaves as its default, it logs nothing, and its result shares
-// nothing with its arguments. Most of these only an untyped caller can reach, so those tests widen their
-// argument on purpose.
+// as absent, an option outside its values behaves as its default, it logs nothing, and its result keeps
+// only the members the spec names and shares nothing with its arguments. Most of these only an untyped
+// caller can reach, so those tests widen their argument on purpose.
 
 const untyped = <T>(value: unknown): T => value as T;
+
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null;
 
 describe('preset reduction: totality', () => {
     it('missing or malformed arguments reduce to no phases', () => {
@@ -94,16 +96,47 @@ describe('preset reduction: totality', () => {
         expect(talk).toStrictEqual({ source: 'concrete', minutes: 30 });
     });
 
-    it('a phase key named __proto__ passes through as an own phase', () => {
+    it('a phase key named __proto__ is dropped, and the phases keep a plain prototype', () => {
         const presentation = untyped<PresetReductionInput>(JSON.parse(
             '{"prId":"pr-1","prPhasesCalculated":{"phases":{"talk":{"source":"concrete","minutes":30},"__proto__":{"source":"no-time","label":"x"}}}}',
         ));
 
         const phases = untyped<Record<string, unknown>>(reducePresets(presentation, []).timing.phases);
 
-        expect(Object.keys(phases)).toStrictEqual(['talk', '__proto__']);
+        expect(Object.keys(phases)).toStrictEqual(['talk']);
         expect(Object.getPrototypeOf(phases)).toBe(Object.prototype);
-        expect(Object.getOwnPropertyDescriptor(phases, '__proto__')?.value).toStrictEqual({ source: 'no-time', label: 'x' });
+    });
+
+    it('a member named __proto__ inside a cue is copied as an own member', () => {
+        const cues = untyped<PresentationPhaseCue[]>(JSON.parse('[{"label":"warn","at":5,"__proto__":{"polluted":true}}]'));
+
+        const [cue] = phaseOf(reduce(input({ talk: concrete(30, { phaseCues: cues }) })), 'talk').phaseCues ?? [];
+
+        expect(Object.getPrototypeOf(cue)).toBe(Object.prototype);
+        expect(Object.getOwnPropertyDescriptor(cue, '__proto__')?.value).toStrictEqual({ polluted: true });
+    });
+
+    it('a cue nested however deep is copied without overflowing the stack', () => {
+        const depth = 100_000;
+        let deep: Record<string, unknown> = {};
+        for (let i = 0; i < depth; i++) deep = { inner: deep };
+        const cues = untyped<PresentationPhaseCue[]>([{ label: 'warn', at: 5, deep }]);
+
+        const [cue] = phaseOf(reduce(input({ talk: concrete(30, { phaseCues: cues }) })), 'talk').phaseCues ?? [];
+
+        let copied: unknown = untyped<Record<string, unknown>>(cue).deep;
+        let original: unknown = deep;
+        let levels = 0;
+        let shared = false;
+        while (isObject(original) && isObject(copied)) {
+            shared ||= copied === original;
+            original = original.inner;
+            copied = copied.inner;
+            if (original !== undefined) levels++;
+        }
+        expect(shared, 'a level shared with the input').toBe(false);
+        expect(levels).toBe(depth);
+        expect(copied).toBeUndefined();
     });
 
     it('the result shares nothing with the input or the libraries', () => {
@@ -143,23 +176,37 @@ describe('preset reduction: totality', () => {
         }
     });
 
-    it('a phase key outside intro, talk and qa passes through, with its refs resolved', () => {
+    it('a phase key outside intro, talk and qa is dropped, and nothing in it is looked up', () => {
         const reduction = reduce(
             untyped<PresetReductionInput>({
                 prId: 'pr-1',
-                prPhasesCalculated: { phases: { talk: concrete(), warmup: { source: 'no-time', cuesRef: 'warm' } } },
+                prPhasesCalculated: { phases: { talk: concrete(), warmup: { source: 'no-time', cuesRef: 'gone' } } },
                 prPhasesPreset: 'workshop',
             }),
-            level({ cueSets: { warm: [WARN] }, phasePresets: { all: { workshop: untyped({ warmup: { label: 'Never read' } }) } } }),
+            level({ phasePresets: { all: { workshop: untyped({ warmup: { cuesRef: 'gone-too' } }) } } }),
         );
 
-        expect(untyped<Record<string, unknown>>(reduction.timing.phases).warmup).toStrictEqual({ source: 'no-time', phaseCues: [WARN] });
+        expect(Object.keys(reduction.timing.phases)).toStrictEqual(['talk']);
+        expectWarnings(reduction);
     });
 
-    it('an input phase keeps every member it came with but its refs', () => {
-        const talk = phaseOf(reduce(input({ talk: untyped({ ...concrete(), cuesRef: 'gone', hostNote: 'kept' }) })), 'talk');
+    it('an input phase keeps only the members the spec names, in the order they came', () => {
+        const talk = phaseOf(reduce(input({
+            talk: untyped({ hostNote: 'dropped', end: 1_800_000, label: 'Talk', start: 0, source: 'concrete', minutes: 30, extra: { a: 1 } }),
+        })), 'talk');
 
-        expect(talk).toStrictEqual({ source: 'concrete', minutes: 30, hostNote: 'kept' });
+        expect(talk).toStrictEqual({ end: 1_800_000, label: 'Talk', start: 0, source: 'concrete', minutes: 30 });
+        expect(Object.keys(talk)).toStrictEqual(['end', 'label', 'start', 'source', 'minutes']);
+    });
+
+    it('prPhasesCalculated keeps only phases, fit and resolverNotes, in the order they came', () => {
+        const reduction = reduce(untyped<PresetReductionInput>({
+            prId: 'pr-1',
+            prPhasesCalculated: { hostRun: 7, resolverNotes: ['calculated'], phases: { talk: concrete() }, fit: { fit: 'exact' }, extra: [] },
+        }));
+
+        expect(reduction.timing).toStrictEqual({ resolverNotes: ['calculated'], phases: { talk: { source: 'concrete', minutes: 30 } }, fit: { fit: 'exact' } });
+        expect(Object.keys(reduction.timing)).toStrictEqual(['resolverNotes', 'phases', 'fit']);
     });
 
     it('the same call gives the same result', () => {
