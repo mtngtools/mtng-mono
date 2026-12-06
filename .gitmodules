@@ -1,0 +1,3 @@
+[submodule "sub/mtng-wire-schemas"]
+	path = sub/mtng-wire-schemas
+	url = https://github.com/mtngtools/mtng-wire-schemas.git
