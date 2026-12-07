@@ -309,7 +309,7 @@ A library has the same shape wherever it lives. `ssPhaseLibrary` does the job se
 
 **Preset reduction resolves a presentation's preset keys and refs against libraries,** giving phases with no named references: no preset keys, no `cuesRef`, no `timerHintsRef`. It runs wherever it makes sense, and it is one way to resolve presets, not the only one: presets and refs stay valid wherever they are stored or sent, and a consumer that resolves them later still can.
 
-- **In:** a `PresetReductionInput` — `prId`, `prPhasesCalculated` (an `AgendaTiming`, required), `prPhasesPreset`, `prIntroPreset`, `prTalkPreset`, `prQaPreset`. Then 0 to N libraries, highest first, each with an optional name, and the [options](#options).
+- **In:** a `PresetReductionInput` — `prId` (optional: reduction never reads it, and nothing it returns carries it), `prPhasesCalculated` (an `AgendaTiming`, optional: left out, reduction starts from no phases), `prPhasesPreset`, `prIntroPreset`, `prTalkPreset`, `prQaPreset`. Then 0 to N libraries, highest first, each with an optional name, and the [options](#options).
 - **Out:** an `AgendaTiming` with every key and ref resolved away, ready for `prPhasesCalculated`; warnings; and, when asked for, a trace.
 - **It reads only calculated minutes.** Calculation happens before reduction; reduction never calculates.
 - **Every input phase is output.** `minutes`, `source`, `start`, `end`, `fit` and `resolverNotes` pass through as they came.
