@@ -17,8 +17,8 @@ import { isBlankKey, isRecord, PresetKeys } from './preset-keys';
 
 /** What preset reduction reads from a presentation: its calculated phases and its preset keys. */
 export type PresetReductionInput = {
-    prId: string,
-    prPhasesCalculated: AgendaTiming,   // reduction reads it; it never calculates
+    prId?: string,                      // never read, and nothing returned carries it
+    prPhasesCalculated?: AgendaTiming,  // reduction reads it and never calculates; left out, it starts from no phases
     prPhasesPreset?: string,
     prIntroPreset?: string,
     prTalkPreset?: string,
