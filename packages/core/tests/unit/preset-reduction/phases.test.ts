@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { PhaseLoad } from '../../../src/index';
-import { WARN, allPresets, concrete, expectWarnings, input, level, noTime, phaseOf, reduce, reduceWith, talkInput } from './helpers';
+import { WARN, allPresets, concrete, expectWarnings, input, level, noTime, phaseOf, reduce, reduceWith, talkInput, talkPresets } from './helpers';
 
 // Adding a phase, and everything that passes through: a preset's `source` adds a phase the input lacks,
 // a load adds one only under SourceOrLoad, and every input phase comes back with its timing as it came.
@@ -143,6 +143,34 @@ describe('preset reduction: phases', () => {
 
     it('no phases in gives no phases out', () => {
         expect(reduce(input({})).timing).toStrictEqual({ phases: {} });
+    });
+
+    it('with no timing, reduction starts from no phases: a no-time preset adds its phase, a preset with no source adds nothing', () => {
+        const reduction = reduce(
+            { prId: 'pr-1', prIntroPreset: 'welcome', prTalkPreset: 'long-talk' },
+            level({
+                phasePresets: {
+                    intro: { welcome: { source: 'no-time', label: 'Welcome', load: 'next' } },
+                    talk: { 'long-talk': { label: 'Long talk' } },
+                },
+            }),
+        );
+
+        expect(reduction.timing).toStrictEqual({ phases: { intro: { source: 'no-time', label: 'Welcome', load: 'next' } } });
+        expectWarnings(reduction);
+    });
+
+    it('with no prId, reduction is the same: its timing, warnings and trace', () => {
+        const phases = { intro: noTime({ cuesRef: 'gone' }), talk: concrete(30, { cuesRef: 'gone' }) };
+        const keys = { prPhasesPreset: 'gone', prTalkPreset: 'long-talk' };
+        const library = level(talkPresets({ 'long-talk': { label: 'Long talk', cuesRef: 'gone' } }));
+
+        const withId = reduceWith(input(phases, keys), undefined, true, library);
+        const withoutId = reduceWith({ prPhasesCalculated: { phases }, ...keys }, undefined, true, library);
+
+        expectWarnings(withId, ['KeyNotFound', undefined, 'gone'], ['RefNotFound', 'intro', 'gone'], ['RefNotFound', 'talk', 'gone']);
+        expect(withId.trace?.length, 'a trace').toBeGreaterThan(0);
+        expect(withoutId).toStrictEqual(withId);
     });
 
     it('warnings never reach the resolver notes', () => {
